@@ -36,6 +36,9 @@ class PaperTests(unittest.TestCase):
         p = ROOT / "real/experiment figure/2308.14409_fig4.png"
         report = run(ImageViews(p, profile="paper"), Model(), binary=True)
         self.assertEqual(list(report["inspections"]), list(PAPER_ROLES))
+        panel_prompt = captured[list(PAPER_ROLES).index("panels")][1]
+        self.assertIn("图标语义", panel_prompt)
+        self.assertIn("含义不明均保持中性", panel_prompt)
         self.assertEqual(report["calls"], 7)
         self.assertEqual(report["verdict"]["label"], "uncertain")
         self.assertEqual(report["binary_comparison"]["basis"], "forced_after_abstention")
