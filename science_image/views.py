@@ -9,9 +9,116 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from .paper import paper_tiles
+import csv
+import shutil
+import subprocess
 
 REGIONS = ("ALL", "TL", "TR", "BL", "BR")
+def rising_edges(row, low, high):
+    """返回每条暗到亮边缘的中点，以及局部 10%–90% 过渡宽度。"""
+    mid = (low + high) / 2
+    edges = []
 
+    for i in np.flatnonzero((row[:-1] <= mid) & (row[1:] > mid)):
+        a, b = i, i + 1
+
+        # 沿当前边缘寻找暗端和亮端，得到该笔画的局部对比度。
+        while a > 0 and row[a - 1] <= row[a]:
+            a -= 1
+        while b + 1 < len(row) and row[b + 1] >= row[b]:
+            b += 1
+
+        dark, bright = float(row[a]), float(row[b])
+        if bright - dark < 0.75 * (high - low):
+            continue
+
+        levels = dark + (bright - dark) * np.array([0.1, 0.5, 0.9])
+        left, center, right = np.interp(
+            levels, row[a:b + 1], np.arange(a, b + 1)
+        )
+        edges.append((center, right - left))
+
+    return edges
+
+
+def measure_text_edges(image):
+    """在原始分辨率的 OCR 文字框内测量近竖直笔画的边缘。"""
+    result = {"status": "ok", "threshold_px": 5.0, "edges": []}
+
+    if not shutil.which("tesseract"):
+        result["status"] = "ocr_unavailable"
+        return result
+
+    gray = image.convert("L")
+    buf = io.BytesIO()
+    gray.save(buf, format="PNG")
+
+    try:
+        proc = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11", "tsv"],
+            input=buf.getvalue(),
+            capture_output=True,
+            check=True,
+            timeout=90,
+        )
+    except (OSError, subprocess.SubprocessError):
+        result["status"] = "ocr_failed"
+        return result
+
+    pixels = np.asarray(gray)
+    rows = csv.DictReader(
+        io.StringIO(proc.stdout.decode("utf-8")),
+        delimiter="\t",
+        quoting=csv.QUOTE_NONE,
+    )
+
+    for word in rows:
+        # TSV 的第 5 级对应单词框。跳过低置信度和纯标点。
+        if word["level"] != "5" or float(word["conf"]) < 60:
+            continue
+        if not any(ch.isalnum() for ch in (word["text"] or "")):
+            continue
+
+        x, y, w, h = (
+            int(word[k]) for k in ("left", "top", "width", "height")
+        )
+        if h < 10 or w < 4:
+            continue
+
+        patch = pixels[y:y + h, x:x + w]
+        low, high = np.percentile(patch, [10, 90])
+        if high - low < 60:
+            continue
+
+        # 在文字框中部取五条水平扫描线，保留原图像素尺度。
+        cy = y + h // 2
+        x0 = max(0, x - 4)
+        strip = pixels[cy - 2:cy + 3, x0:x + w + 4]
+        scans = [rising_edges(line, low, high) for line in strip]
+
+        for center, _ in scans[2]:
+            widths = []
+            for scan in scans:
+                matches = [
+                    width for pos, width in scan if abs(pos - center) <= 1.0
+                ]
+                if len(matches) == 1:
+                    widths.append(matches[0])
+
+            if len(widths) < 4 or not (x <= x0 + center < x + w):
+                continue
+
+            width = float(np.median(widths))
+            result["edges"].append({
+                "xy": [round(x0 + center), cy],
+                "width_px": width,
+                "warning": width > result["threshold_px"],
+            })
+
+    if not result["edges"]:
+        result["status"] = "no_measurable_edge"
+
+    return result
 
 def thumbnail(image, side):
     copy = image.copy()
