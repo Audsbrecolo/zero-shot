@@ -7,7 +7,7 @@ from core.common import try_parse_json_strict
 from .paper import PAPER_CONTEXT, PAPER_ROLES
 from .prompts import BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, VERDICT, VERDICTS, expert_prompt
 from .views import REGIONS
-
+from .views import REGIONS, measure_text_edges
 
 def field(item, name, choices=None):
     value = item.get(name) if isinstance(item, dict) else None
@@ -143,6 +143,27 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             regions.extend(additions)
             images.append(views.sheet([(role, region) for region in additions]))
         prompt = expert_prompt(role, regions, task)
+                if paper and role == "notation":
+            measured = measure_text_edges(views.image)
+            views.info["text_edge_measurement"] = measured
+
+            edges = measured["edges"]
+            sample = sorted(
+                edges, key=lambda e: e["width_px"], reverse=True
+            )[:6]
+
+            summary = {
+                "status": measured["status"],
+                "threshold_px": measured["threshold_px"],
+                "measured_count": len(edges),
+                "warning_count": sum(e["warning"] for e in edges),
+                "widest_edges": sample,
+                "image_size": list(views.image.size),
+            }
+            prompt += (
+                "\n原图测量，xy 为从左上角起算的像素坐标："
+                + json.dumps(summary, ensure_ascii=False)
+            )
         if paper:
             prompt += " Z 表示从原图按位置取出的局部，编号只供定位。用能看清的一个具体对象说明。每个数组至多一项。"
         inspections[role], result = ask(
