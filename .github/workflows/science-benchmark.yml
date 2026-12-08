@@ -1,11 +1,11 @@
-name: Paper agent evaluation (125 figures)
+name: Retry seven failed figures from 48057031071
 on:
   push:
-    branches: ['benchmark/paper-125-c74f29b']
+    branches: ['benchmark/recover-48057031071']
 permissions:
   contents: read
 concurrency:
-  group: science-125-c74f29b
+  group: recovery-48057031071
   cancel-in-progress: false
 jobs:
   detect:
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+        sample: ['002', '007', '030', '067', '081', '098', '100']
     steps:
       - name: Check out the benchmark branch
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -45,15 +45,28 @@ jobs:
           wait "$weights_pid"
       - name: Run original detector
         env:
-          SHARD: ${{ matrix.shard }}
+          SAMPLE: ${{ matrix.sample }}
           OMP_THREAD_LIMIT: 1
         run: |
-          "$RUNNER_TEMP/science-python/bin/python" .github/science-batch/run.py "$SHARD"
+          cd .github/science-batch
+          "$RUNNER_TEMP/science-python/bin/python" - <<'PY'
+          import os, sys
+          from pathlib import Path
+          import run
+          sample = os.environ['SAMPLE']
+          shard = int(sample) % 32
+          tasks = [t for t in run.assigned(shard) if t[0]['id'] == sample]
+          assert len(tasks) == 1
+          run.assigned = lambda _: tasks
+          os.chdir(Path(os.environ['GITHUB_WORKSPACE']))
+          sys.argv = ['run.py', str(shard)]
+          run.main()
+          PY
       - name: Save results and logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: paper-125-${{ matrix.shard }}-attempt-${{ github.run_attempt }}
+          name: retry-48057031071-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
           path: batch-output/
           retention-days: 7
           if-no-files-found: warn
