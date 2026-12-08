@@ -14,6 +14,22 @@ import shutil
 import subprocess
 
 REGIONS = ("ALL", "TL", "TR", "BL", "BR")
+def measure_whitespace(image):
+    """对白底论文插图统计近白像素和近乎空白的网格，RGB 已合成在白底上。"""
+    pixels = np.asarray(image)
+    white = pixels.min(axis=2) >= 245
+    height, width = white.shape
+    empty_area = 0
+    for stripe in np.array_split(white, min(16, height), axis=0):
+        for tile in np.array_split(stripe, min(16, width), axis=1):
+            if tile.mean() >= 0.995:
+                empty_area += tile.size
+    return {
+        "near_white_pct": round(100 * float(white.mean()), 2),
+        "near_empty_tile_area_pct": round(100 * empty_area / white.size, 2),
+    }
+
+
 def rising_edges(row, low, high):
     """返回每条暗到亮边缘的中点，以及局部 10%–90% 过渡宽度。"""
     mid = (low + high) / 2

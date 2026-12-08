@@ -6,8 +6,7 @@ import time
 from core.common import try_parse_json_strict
 from .paper import PAPER_CONTEXT, PAPER_ROLES
 from .prompts import BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, VERDICT, VERDICTS, expert_prompt
-from .views import REGIONS
-from .views import REGIONS, measure_text_edges
+from .views import REGIONS, measure_text_edges, measure_whitespace
 
 def field(item, name, choices=None):
     value = item.get(name) if isinstance(item, dict) else None
@@ -143,7 +142,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             regions.extend(additions)
             images.append(views.sheet([(role, region) for region in additions]))
         prompt = expert_prompt(role, regions, task)
-                if paper and role == "notation":
+        if paper and role == "panels":
+            layout = measure_whitespace(views.image)
+            views.info["whitespace"] = layout
+            prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + json.dumps(layout)
+        if paper and role == "notation":
             measured = measure_text_edges(views.image)
             views.info["text_edge_measurement"] = measured
 
