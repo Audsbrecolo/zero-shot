@@ -12,7 +12,7 @@
 | 同一文件的 `PAPER_ROLES` 和 `PAPER_CONTEXT` | 写明每个角色的任务、所看的局部和“来源”的含义。内容不引用测试图的文件名、论文编号或真假标签。修改角色分工主要看这里。 |
 | [science_image/model.py](../science_image/model.py) 中的 `LocalModel`、`HttpModel` | 前者在 GPU 加载权重，后者连接已启动的视觉服务。两者都接收文字和像素，返回模型文本。 |
 | [science_image/prompts.py](../science_image/prompts.py) | 定义候选、复核、裁决所用的公共提示和输出格式。旧显微图角色也在这里。 |
-| [science_image/pipeline.py](../science_image/pipeline.py) 中的 `run` | 依次调用四个取证角色，为观察编号，再让模型对照全图和证据局部复核。裁决只可以引用保留的编号。`field`、`rows`、`observation`、`review`、`decision` 检查每一步返回的内容。`first_valid_observation` 处理模型多报的情况，并留下记录。 |
+| [science_image/pipeline.py](../science_image/pipeline.py) 中的 `run` | 依次调用四个取证角色，为观察编号，再让模型对照全图和证据局部复核。裁决只可以引用保留的编号。`field`、`rows`、`observation`、`review`、`decision` 检查每一步返回的内容。同一角色可返回多条观察，各自编号并复核。重试后若仍有无效条目，保留有效条目，并在 `format_notes` 标明跳过的位置和原因。 |
 | 同文件的 `report` | 汇总判断和实际调用次数。启用 `--binary` 后，若主裁决弃判，额外记录一个强制比较结果；已有明确主裁决时直接复用。 |
 | [core/common.py](../core/common.py) 和 [core/metrics.py](../core/metrics.py) | 前者读取模型返回的 JSON，遇到同名字段重复就报错。后者分别统计全部图片与已给出明确判断的图片。 |
 | [score_images.py](../score_images.py) | 读带来源标签的 CSV，逐张核对文件指纹后计算指标。`--binary` 统计二选一结果。默认把弃判计入总样本，另报明确判断覆盖率。 |

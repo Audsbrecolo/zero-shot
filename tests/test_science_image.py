@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 from score_images import score
-from science_image.pipeline import decision, first_valid_observation, observation, review, run
+from science_image.pipeline import decision, recover_observations, observation, review, run
 from science_image.views import ImageViews
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,8 +90,9 @@ class ScienceTests(unittest.TestCase):
         entries = []
         one = {"region": "ALL", "location": "中心", "finding": "纹理中有交界", "direction": "neutral",
                "alternative": "可能来自成像"}
-        replies = iter(["format error", {"checked": "核对颗粒交界", "observations": [one]}, *[{"checked": "无法定位", "observations": []} for _ in range(3)],
-                        {"reviews": [{"id": "E1", "status": "drop", "direction": "neutral", "reason": "缺少定位"}]},
+        replies = iter(["format error", {"checked": "核对颗粒交界", "observations": [one, {**one, "location": "右上"}]}, *[{"checked": "无法定位", "observations": []} for _ in range(3)],
+                        {"reviews": [{"id": "E1", "status": "drop", "direction": "neutral", "reason": "缺少定位"},
+                                     {"id": "E2", "status": "keep", "direction": "neutral", "reason": "可定位"}]},
                         {"label": "uncertain", "evidence_ids": [], "explanation": "证据不足"}])
 
         class Handler(BaseHTTPRequestHandler):
@@ -117,7 +118,8 @@ class ScienceTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         report = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(report["calls"], 7)
-        self.assertEqual(report["reviews"][0]["status"], "drop")
+        self.assertEqual([e["id"] for e in report["candidates"]], ["E1", "E2"])
+        self.assertEqual([r["status"] for r in report["reviews"]], ["drop", "keep"])
         self.assertNotIn('"E1"', entries[-1][1]["messages"][1]["content"][-1]["text"])
         for url, body in entries:
             self.assertEqual(url, "/v1/chat/completions")
@@ -128,13 +130,16 @@ class ScienceTests(unittest.TestCase):
 
     def test_extra_observations_after_retry_are_audited(self):
         good = {"region": "TL", "location": "左上", "finding": "边界", "direction": "neutral", "alternative": "成像"}
-        data = {"checked": "检查局部", "observations": [{}, good, good]}
+        second = {**good, "finding": "另一处边界"}
+        data = {"checked": "检查局部", "observations": [good, second]}
+        self.assertEqual(observation(data, ["TL"]), ("检查局部", [good, second]))
+        data["observations"].insert(0, {})
         with self.assertRaises(ValueError):
             observation(data, ["TL"])
-        (summary, evidence), note = first_valid_observation(data, ["TL"])
-        self.assertEqual((summary, evidence), ("检查局部", [good]))
-        self.assertIn("第 2 条", note)
-        self.assertIsNone(first_valid_observation({"checked": "无法核对", "observations": [{}, {}]}, ["TL"]))
+        (summary, evidence), note = recover_observations(data, ["TL"])
+        self.assertEqual((summary, evidence), ("检查局部", [good, second]))
+        self.assertIn("第 1 条", note)
+        self.assertIsNone(recover_observations({"checked": "无法核对", "observations": [{}, {}]}, ["TL"]))
 
     def test_direct_baseline_is_one_call(self):
         class DirectModel:

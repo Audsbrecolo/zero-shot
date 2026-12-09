@@ -1,11 +1,11 @@
-name: Retry seven failed figures from 48057031071
+name: Evaluate figure 081 with multiple observations
 on:
   push:
-    branches: ['benchmark/recover-48057031071']
+    branches: ['benchmark/multi-observation-081']
 permissions:
   contents: read
 concurrency:
-  group: recovery-48057031071
+  group: multi-observation-081
   cancel-in-progress: false
 jobs:
   detect:
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        sample: ['002', '007', '030', '067', '081', '098', '100']
+        sample: ['081']
     steps:
       - name: Check out the benchmark branch
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -43,7 +43,7 @@ jobs:
           weights_pid=$!
           download "$qbase/mmproj-F16.gguf" vision.gguf d406d03ebabefdef86a2c86bf0c1b65f9e046f7a81c218f25de4931b46a07fc4
           wait "$weights_pid"
-      - name: Run original detector
+      - name: Run detector on figure 081
         env:
           SAMPLE: ${{ matrix.sample }}
           OMP_THREAD_LIMIT: 1
@@ -66,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: retry-48057031071-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
+          name: multi-observation-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
           path: batch-output/
           retention-days: 7
           if-no-files-found: warn

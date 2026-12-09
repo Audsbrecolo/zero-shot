@@ -14,7 +14,7 @@ from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BRANCH_COMMIT = 'c74f29bf1356ac97b0ec0113b7326f93ce262eb8'
+BRANCH_COMMIT = 'dccf96576600d9e66ce508571887a4cdd26d2cd1'
 BASE_URL = 'http://127.0.0.1:18257'
 MODEL = 'Qwen/Qwen3-VL-8B-Instruct'
 UPSTREAM = 'https://github.com/Joyce-yoyo/SciFigDetect/blob/24093d014b0e09f40c7904f28de3022c07ba17e6/'
