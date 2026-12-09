@@ -18,7 +18,7 @@ VERDICTS = ("real", "ai_generated", "uncertain")
 
 def expert_prompt(role, regions, task=None):
     return ((task or ROLES[role][1]) + " 第一张是全图。额外的图片是取自全图的裁剪，白色画布及英文标签是程序添加的。"
-            + " 先陈述本角色在本图实际核对了什么；用一句中文写进 checked。图上有可定位的现象时，应记录一条具体观察，包括方向为 neutral 的观察。仅当本角色的检查对象缺失或无法看清时才给空数组，并在 checked 说明原因。"
+            + " 先陈述本角色在本图实际核对了什么；用一句中文写进 checked。图上有可定位的现象时，将每个可独立核对的现象分别写入 observations 数组，包括方向为 neutral 的观察。每条简短，不重复同一现象。仅当本角色的检查对象缺失或无法看清时才给空数组，并在 checked 说明原因。"
             + ' 格式 {"checked":"在图中检查了什么及结果","observations":[{"region":"TL","location":"具体位置","finding":"可见事实",'
               '"direction":"neutral","alternative":"其他合理解释"}]}。'
             + f"region 只能用 {', '.join(regions)}。ALL 为全图，TL/TR/BL/BR 分别为左上、右上、左下、右下。"

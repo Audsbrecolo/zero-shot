@@ -26,8 +26,6 @@ def rows(data, key):
 
 def observation(data, regions):
     items = rows(data, "observations")
-    if len(items) > 1:
-        raise ValueError("每个角色至多报告一条观察。")
     checked = field(data, "checked")
     evidence = [{"region": field(e, "region", regions), "location": field(e, "location"),
              "finding": field(e, "finding"), "direction": field(e, "direction", DIRECTIONS),
@@ -35,19 +33,24 @@ def observation(data, regions):
     return checked, evidence
 
 
-def first_valid_observation(data, regions):
-    """模型重试后仍多报时，按返回顺序取第一条可校验记录，并在报告中说明。"""
+def recover_observations(data, regions):
+    """第二次仍有无效条目时保留所有有效条目，并记录跳过的位置。"""
     if not isinstance(data, dict) or not isinstance(data.get("observations"), list):
         return None
-    items = data["observations"]
-    if len(items) <= 1:
+    checked = data.get("checked")
+    if not isinstance(checked, str) or not checked.strip():
         return None
-    for index, item in enumerate(items, 1):
+    valid = []
+    skipped = []
+    for index, item in enumerate(data["observations"], 1):
         try:
-            result = observation({**data, "observations": [item]}, regions)
-        except ValueError:
-            continue
-        return result, f"模型返回 {len(items)} 条观察，采用第 {index} 条格式合格的记录。"
+            _, evidence = observation({"checked": checked, "observations": [item]}, regions)
+        except ValueError as exc:
+            skipped.append(f"第 {index} 条：{exc}")
+        else:
+            valid.extend(evidence)
+    if valid and skipped:
+        return (checked.strip(), valid), "跳过无效观察：" + " ".join(skipped)
     return None
 
 
@@ -168,10 +171,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 + json.dumps(summary, ensure_ascii=False)
             )
         if paper:
-            prompt += " Z 表示从原图按位置取出的局部，编号只供定位。用能看清的一个具体对象说明。每个数组至多一项。"
+            prompt += " Z 表示从原图按位置取出的局部，编号只供定位。每条观察应指出能看清的具体对象。"
         inspections[role], result = ask(
             name, prompt, images, lambda d: observation(d, regions),
-            lambda d: first_valid_observation(d, regions)
+            lambda d: recover_observations(d, regions)
         )
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
