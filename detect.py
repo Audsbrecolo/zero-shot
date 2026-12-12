@@ -46,6 +46,9 @@ def main():
     parser.add_argument("--notation-lora", help="文字角色专属的本地 PEFT 目录或 API 别名，自动启用文字工具")
     parser.add_argument("--notation-ocr", choices=("tesseract", "paddle"), default="tesseract")
     parser.add_argument("--pp-formula", action="store_true", help="对选中的公式区域增加 PP-FormulaNet-S 读数")
+    parser.add_argument("--panels-tools", action="store_true", help="启用面板定位、对应关系和局部匹配")
+    parser.add_argument("--panels-lora", help="面板角色的本地 PEFT 目录或 API 别名，自动启用面板工具")
+    parser.add_argument("--panels-ocr", choices=("tesseract", "paddle"), default="tesseract")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
     args = parser.parse_args()
@@ -58,18 +61,21 @@ def main():
         enabled = bool(args.encoding_tools or args.encoding_lora or args.pp_chart2table or args.encoding_ocr == "paddle")
         links = bool(args.connections_tools or args.connections_lora or args.connections_ocr == "paddle")
         notes = bool(args.notation_tools or args.notation_lora or args.notation_ocr == "paddle" or args.pp_formula)
-        if (enabled or links or notes) and (args.mode != "agents" or args.profile != "paper"):
-            raise ValueError("图表、流程、文字工具和专属 LoRA 仅用于 paper + agents。")
+        panel_tools = bool(args.panels_tools or args.panels_lora or args.panels_ocr == "paddle")
+        if (enabled or links or notes or panel_tools) and (args.mode != "agents" or args.profile != "paper"):
+            raise ValueError("论文插图工具和专属 LoRA 仅用于 paper + agents。")
         if enabled:
             from science_image import encoding  # Check tool dependencies before loading the model.
         if links:
             from science_image import connections
         if notes:
             from science_image import notation
+        if panel_tools:
+            from science_image import panels
         views = ImageViews(args.image, profile=args.profile)
         print("正在准备视觉模型…", file=sys.stderr, flush=True)
         adapters = dict(encoding_lora=args.encoding_lora, connections_lora=args.connections_lora,
-                        notation_lora=args.notation_lora)
+                        notation_lora=args.notation_lora, panels_lora=args.panels_lora)
         if args.backend == "local":
             model = LocalModel(args.model, **adapters)
         else:
@@ -77,7 +83,8 @@ def main():
         report = run(views, model, lambda stage: print("正在执行：" + stage, file=sys.stderr, flush=True), mode=args.mode,
                      binary=args.binary, encoding_tools=enabled, encoding_ocr=args.encoding_ocr,
                      pp_table=args.pp_chart2table, connections_tools=links, connections_ocr=args.connections_ocr,
-                     notation_tools=notes, notation_ocr=args.notation_ocr, pp_formula=args.pp_formula)
+                     notation_tools=notes, notation_ocr=args.notation_ocr, pp_formula=args.pp_formula,
+                     panels_tools=panel_tools, panels_ocr=args.panels_ocr)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]

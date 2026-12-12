@@ -90,3 +90,24 @@ python detect.py "real/illustration/2504.02160_fig2.png" --notation-lora adapter
 默认 OCR 需要系统 Tesseract 和 eng 语言包。另装兼容的 PaddlePaddle、PaddleOCR 3.x 并准备权重后，可选 `--notation-ocr paddle`。`--pp-formula` 只在选用公式工具时额外调用 PP-FormulaNet-S。默认公式工具检查 OCR 文本中的括号、上下标和运算符结构，不执行公式。
 
 `image.notation` 保存工具计划和测量，`TEXT1` 至 `TEXT4` 可通过 `image.boxes_xyxy` 定位。两个尺度的 OCR 原文见 `regions[].readings`，`disagree` 表示两次读数不同。字符分割与 OCR 无法对齐时跳过字形比较。字形相似度、基线偏移、近似拼写、单位换算均供复核。单位工具只解析支持的单位表达式，未识别时返回 `null`。请结合原图确认 μ 与 p、字体差异及标签所指对象，单个文字问题不足以判断制作来源。
+
+## Agent 4 面板与对应关系
+
+在 `paper` 的 `agents` 模式下使用 `--panels-tools`，可让冻结的基础模型规划面板检查并读取测量结果。无需训练或加载 LoRA。不指定 Agent 4 选项时，保留原有留白测量和调用次数。
+
+```bash
+# 免训练实验，需先启动兼容的图文服务
+python -m pip install -r requirements-panels.txt
+python detect.py "real/experiment figure/2308.14409_fig4.png" --backend api --panels-tools --out panels.json
+
+# 可选的辅助任务微调实验。需备好 Qwen3-VL 基础权重和与 GPU 匹配的 PyTorch、torchvision
+python -m pip install -r requirements-panels-lora.txt
+python -m science_image.panels.train --figures 420 --out adapters/panels
+python detect.py "real/experiment figure/2308.14409_fig4.png" --panels-lora adapters/panels --out panels-lora.json
+```
+
+`--panels-lora` 会开启面板工具。本地传独立 PEFT 目录，API 模式传服务端已挂载的独立别名。可同时启用前面三个角色的适配器。面板适配器只参与 Agent 4 的规划和观察，复核与裁决仍使用基础模型。训练入口合成 20 类样例，每图生成规划与观察两个目标，只更新语言层注意力的 LoRA 参数，不使用真假标签。仓库不含已训练的 8B 面板权重。免训练实验请省略所有 `--*-lora` 参数。
+
+六个工具分别检查布局、编号与标题、输入输出对应、重复区域、空间配准和跨面板一致性。每次选取最多 12 个子图，复用现有 OCR、颜色距离和留白测量。默认使用系统 Tesseract 和 eng 语言包，可另装兼容的 PaddlePaddle 与 PaddleOCR 3.x 后指定 `--panels-ocr paddle`。OCR 不可用时保留几何测量并写入警告。
+
+`image.panels` 保存计划、实际工具、原图像素框与结果。`source=hint` 代表模型建议框，`contour` 代表轮廓定位。`PANELS`、`GAP`、`FOCUS` 对应可复核的成对子图、候选留白位置和模型提出的放大选框。匹配矩阵按 `pair` 中的顺序从第一幅映射到第二幅。`unverified` 表示没有可靠几何配准，仍可查看掩膜边缘重合度或选框相似度。请结合原图排除共享对照、图例独立、非规则排版和预测误差。相似度及 `review` 中的候选疑点均不能单独判定制作来源。

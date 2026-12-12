@@ -79,7 +79,8 @@ def decision(data, eligible):
 def run(views, model, progress=lambda message: None, mode="agents", binary=False, *,
         encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
         connections_tools=False, connections_ocr="tesseract",
-        notation_tools=False, notation_ocr="tesseract", pp_formula=False):
+        notation_tools=False, notation_ocr="tesseract", pp_formula=False,
+        panels_tools=False, panels_ocr="tesseract"):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -94,8 +95,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_links = bool(connections_tools or connections_adapter or connections_ocr != "tesseract")
     notation_adapter = getattr(model, "notation_lora", None)
     use_notes = bool(notation_tools or notation_adapter or notation_ocr != "tesseract" or pp_formula)
-    if (use_tools or use_links or use_notes) and (not paper or mode != "agents"):
-        raise ValueError("图表、流程、文字工具和专属 LoRA 仅用于 paper + agents。")
+    panels_adapter = getattr(model, "panels_lora", None)
+    use_panels = bool(panels_tools or panels_adapter or panels_ocr != "tesseract")
+    if (use_tools or use_links or use_notes or use_panels) and (not paper or mode != "agents"):
+        raise ValueError("论文插图工具和专属 LoRA 仅用于 paper + agents。")
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
@@ -110,6 +113,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 query = model.ask_connections
             if adapter_role == "notation" and notation_adapter:
                 query = model.ask_notation
+            if adapter_role == "panels" and panels_adapter:
+                query = model.ask_panels
             answer = query(system, prompt + feedback, images)
             parsed = None
             try:
@@ -185,6 +190,21 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 images.append(views.sheet([("connections", "CONNECT")]))
             prompt = expert_prompt(role, regions, task) + connections.evidence_prompt(links)
         if paper and role == "panels":
+            if use_panels:
+                from . import panels
+                plan = ask("面板与对应关系规划", panels.PLANNER, [views.overview],
+                           panels.plan, adapter_role="panels")
+                measurements = panels.measure(views.image, plan, panels_ocr)
+                measurements["adapter"] = panels_adapter
+                views.info["panels"] = measurements
+                detail = []
+                for key, boxes in measurements["details"].items():
+                    views.boxes[key] = [tuple(b) for b in boxes]
+                    regions.append(key)
+                    detail.append(("panels", key))
+                if detail:
+                    images.append(views.sheet(detail))
+                prompt = expert_prompt(role, regions, task) + panels.evidence_prompt(measurements)
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
             prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + json.dumps(layout)

@@ -1,0 +1,2 @@
+-r requirements-panels.txt
+-r requirements-encoding-lora.txt
