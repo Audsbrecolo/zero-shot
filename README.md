@@ -69,3 +69,24 @@ python detect.py "real/illustration/2504.02160_fig2.png" --connections-lora adap
 训练脚本按种子生成 14 类合成样例，每幅产生工具规划和观察复核两个训练目标。训练覆盖图类、节点框、箭头、路径、交叉与分支、选用工具、拓扑疑点及正常解释，不使用真假标签。此模式包含辅助任务微调。仓库未附已训练的 8B 适配器权重。
 
 `image.connections` 保存选定面板、实际调用的工具及测量结果。节点框来源为 `contour` 或模型建议的 `hint`。节点、线段和交叉点使用面板像素坐标，乘以 `frame.scale` 再加 `frame.origin` 可还原原图位置。箭头索引从 0 开始。拓扑检查仅将有明确方向的连接计入有向边，另存方向不明的路径。未标记交叉保留歧义，反馈环、虚线和未找到路径都不能单独说明图片来源。拓扑检查发现待核对端点时，额外截取一处原图局部 `CONNECT` 供角色和复核流程引用。
+
+## Agent 3 文字与符号
+
+在 `paper` 的 `agents` 模式下，`--notation-tools` 让基础模型先选最多四处单行文字和所需工具，再看原图局部及测量结果。不传 Agent 3 选项时，保留原有文字边缘测量和调用次数。
+
+```bash
+# 已启动兼容的图文服务时，可直接使用工具，不需要训练
+python -m pip install -r requirements-notation.txt
+python detect.py "real/illustration/2504.02160_fig2.png" --backend api --notation-tools --out notation.json
+
+# 本地训练与推理需预装与 GPU 匹配的 PyTorch、torchvision 并备好 Qwen3-VL 基础权重
+python -m pip install -r requirements-notation-lora.txt
+python -m science_image.notation.train --figures 360 --out adapters/notation
+python detect.py "real/illustration/2504.02160_fig2.png" --notation-lora adapters/notation --out notation-lora.json
+```
+
+`--notation-lora` 自动启用工具。本地传独立 PEFT 目录，API 模式传已挂载的独立别名。可与前两个角色的适配器同时使用。文字适配器仅参与 Agent 3 的规划和观察，证据复核和裁决使用基础模型。训练按种子合成 19 类样例，每图生成规划和观察两个目标，只更新语言层注意力的 LoRA 参数，不使用真假标签。仓库不含已训练的 8B 适配器权重。
+
+默认 OCR 需要系统 Tesseract 和 eng 语言包。另装兼容的 PaddlePaddle、PaddleOCR 3.x 并准备权重后，可选 `--notation-ocr paddle`。`--pp-formula` 只在选用公式工具时额外调用 PP-FormulaNet-S。默认公式工具检查 OCR 文本中的括号、上下标和运算符结构，不执行公式。
+
+`image.notation` 保存工具计划和测量，`TEXT1` 至 `TEXT4` 可通过 `image.boxes_xyxy` 定位。两个尺度的 OCR 原文见 `regions[].readings`，`disagree` 表示两次读数不同。字符分割与 OCR 无法对齐时跳过字形比较。字形相似度、基线偏移、近似拼写、单位换算均供复核。单位工具只解析支持的单位表达式，未识别时返回 `null`。请结合原图确认 μ 与 p、字体差异及标签所指对象，单个文字问题不足以判断制作来源。

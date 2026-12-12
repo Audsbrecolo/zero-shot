@@ -78,7 +78,8 @@ def decision(data, eligible):
 
 def run(views, model, progress=lambda message: None, mode="agents", binary=False, *,
         encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
-        connections_tools=False, connections_ocr="tesseract"):
+        connections_tools=False, connections_ocr="tesseract",
+        notation_tools=False, notation_ocr="tesseract", pp_formula=False):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -91,8 +92,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_tools = bool(encoding_tools or adapter or pp_table or encoding_ocr != "tesseract")
     connections_adapter = getattr(model, "connections_lora", None)
     use_links = bool(connections_tools or connections_adapter or connections_ocr != "tesseract")
-    if (use_tools or use_links) and (not paper or mode != "agents"):
-        raise ValueError("图表、流程工具和专属 LoRA 仅用于 paper + agents。")
+    notation_adapter = getattr(model, "notation_lora", None)
+    use_notes = bool(notation_tools or notation_adapter or notation_ocr != "tesseract" or pp_formula)
+    if (use_tools or use_links or use_notes) and (not paper or mode != "agents"):
+        raise ValueError("图表、流程、文字工具和专属 LoRA 仅用于 paper + agents。")
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
@@ -105,6 +108,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 query = model.ask_encoding
             if adapter_role == "connections" and connections_adapter:
                 query = model.ask_connections
+            if adapter_role == "notation" and notation_adapter:
+                query = model.ask_notation
             answer = query(system, prompt + feedback, images)
             parsed = None
             try:
@@ -184,6 +189,22 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             views.info["whitespace"] = layout
             prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + json.dumps(layout)
         if paper and role == "notation":
+            if use_notes:
+                from . import notation
+                plan = ask("文字与符号规划", notation.PLANNER, [views.overview],
+                           notation.plan, adapter_role="notation")
+                notes = notation.measure(views.image, plan, notation_ocr, pp_formula)
+                notes["adapter"] = notation_adapter
+                views.info["notation"] = notes
+                detail = []
+                for item in notes["regions"]:
+                    key = item["id"]
+                    views.boxes[key] = [tuple(item["box"])]
+                    regions.append(key)
+                    detail.append(("notation", key))
+                if detail:
+                    images.append(views.sheet(detail))
+                prompt = expert_prompt(role, regions, task) + notation.evidence_prompt(notes)
             measured = measure_text_edges(views.image)
             views.info["text_edge_measurement"] = measured
 

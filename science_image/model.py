@@ -15,7 +15,7 @@ MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 class HttpModel:
     """连接已启动的视觉模型服务。图片用 PNG 传输，不引入额外 JPEG 压缩。"""
 
-    def __init__(self, model, base_url, timeout=600, encoding_lora=None, connections_lora=None):
+    def __init__(self, model, base_url, timeout=600, encoding_lora=None, connections_lora=None, notation_lora=None):
         self.encoding_lora = encoding_lora
         if encoding_lora:
             if encoding_lora == model:
@@ -26,6 +26,11 @@ class HttpModel:
             if connections_lora in (model, encoding_lora):
                 raise ValueError("流程角色的 LoRA 别名须与基础模型及图表适配器不同。")
             self.ask_connections = HttpModel(connections_lora, base_url, timeout).ask
+        self.notation_lora = notation_lora
+        if notation_lora:
+            if notation_lora in (model, encoding_lora, connections_lora):
+                raise ValueError("文字角色的 LoRA 别名须与基础模型及其他适配器不同。")
+            self.ask_notation = HttpModel(notation_lora, base_url, timeout).ask
         self.model = model
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.timeout = timeout
@@ -66,7 +71,7 @@ class HttpModel:
 class LocalModel:
     """直接加载一份 Qwen3-VL 权重，所有角色依次复用。"""
 
-    def __init__(self, model, encoding_lora=None, connections_lora=None):
+    def __init__(self, model, encoding_lora=None, connections_lora=None, notation_lora=None):
         try:
             import torch
             from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -85,10 +90,11 @@ class LocalModel:
 
         self.encoding_lora = encoding_lora
         self.connections_lora = connections_lora
-        if connections_lora and connections_lora == encoding_lora:
-            raise ValueError("请为两个角色分别指定适配器。")
+        self.notation_lora = notation_lora
         adapters = [(name, path) for name, path in (
-            ("encoding", encoding_lora), ("connections", connections_lora)) if path]
+            ("encoding", encoding_lora), ("connections", connections_lora), ("notation", notation_lora)) if path]
+        if len({path for _, path in adapters}) != len(adapters):
+            raise ValueError("请为每个角色分别指定适配器。")
         if adapters:
             from peft import PeftModel
             first, path = adapters[0]
@@ -113,8 +119,11 @@ class LocalModel:
     def ask_connections(self, system, prompt, images):
         return self._with_adapter("connections", system, prompt, images)
 
+    def ask_notation(self, system, prompt, images):
+        return self._with_adapter("notation", system, prompt, images)
+
     def ask(self, system, prompt, images):
-        adapted = self.encoding_lora or getattr(self, "connections_lora", None)
+        adapted = any(getattr(self, role + "_lora", None) for role in ("encoding", "connections", "notation"))
         with self.network.disable_adapter() if adapted else nullcontext():
             return self._generate(system, prompt, images)
 
