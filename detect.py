@@ -35,6 +35,10 @@ def main():
                         help="默认识别论文图表、示意图与总览图；显微原图可选 microscopy")
     parser.add_argument("--binary", action="store_true", help="附加实验性真实/AI 二选一；保留原裁决")
     parser.add_argument("--model", default=MODEL, help="模型 ID、本地权重目录，或服务设置的模型别名")
+    parser.add_argument("--encoding-tools", action="store_true", help="启用数据与视觉编码角色的图表规划和测量")
+    parser.add_argument("--encoding-lora", help="仅用于数据与视觉编码的本地 PEFT 目录或 API 服务端 LoRA 别名，自动启用工具")
+    parser.add_argument("--encoding-ocr", choices=("tesseract", "paddle"), default="tesseract")
+    parser.add_argument("--pp-chart2table", action="store_true", help="在几何还原表外增加 PP-Chart2Table 读数")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
     args = parser.parse_args()
@@ -44,10 +48,20 @@ def main():
 
         if args.out and args.out.resolve() == args.image.resolve():
             raise ValueError("报告和输入图片需要使用不同路径。")
+        enabled = bool(args.encoding_tools or args.encoding_lora or args.pp_chart2table or args.encoding_ocr == "paddle")
+        if enabled and (args.mode != "agents" or args.profile != "paper"):
+            raise ValueError("图表工具和专属 LoRA 仅用于 paper + agents。")
+        if enabled:
+            from science_image import encoding  # Check tool dependencies before loading the model.
         views = ImageViews(args.image, profile=args.profile)
         print("正在准备视觉模型…", file=sys.stderr, flush=True)
-        model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
-        report = run(views, model, lambda stage: print("正在执行：" + stage, file=sys.stderr, flush=True), mode=args.mode, binary=args.binary)
+        if args.backend == "local":
+            model = LocalModel(args.model, encoding_lora=args.encoding_lora)
+        else:
+            model = HttpModel(args.model, args.base_url, encoding_lora=args.encoding_lora)
+        report = run(views, model, lambda stage: print("正在执行：" + stage, file=sys.stderr, flush=True), mode=args.mode,
+                     binary=args.binary, encoding_tools=enabled, encoding_ocr=args.encoding_ocr,
+                     pp_table=args.pp_chart2table)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]

@@ -23,3 +23,28 @@
 - `--mode direct` 是只给同一模型看一次全图的对照。可以用它与五角色方案在相同图片上比较。
 - 用编辑器打开 JSON。`inspections` 写每个角色检查了什么，`candidates` 给出区域和替代解释，`reviews` 解释哪些观察得以保留。`image.boxes_xyxy` 可定位回原图。
 
+
+## 数据与视觉编码 Agent 的工具及 LoRA
+
+加 `--encoding-tools` 让该角色先选图表、横纵轴类型、绘图区及工具，再结合测量结果复核。默认命令保持原流程。仅支持 `--profile paper --mode agents`，其他三个角色、复核与裁决使用基础模型。
+
+```bash
+python -m pip install -r requirements-encoding.txt
+python detect.py "real/experiment figure/2308.14409_fig4.png" --backend api --encoding-tools --out results/chart.json
+```
+
+API 模式需先启动兼容的图文服务。默认 OCR 使用系统 Tesseract 及 eng 语言包。也可另装匹配的 PaddlePaddle 和 PaddleOCR 3.x，用 `--encoding-ocr paddle` 读取中文等文字。几何还原表随工具提供，另加 `--pp-chart2table` 可在选中表格还原工具时调用 PaddleOCR 的 PP-Chart2Table。可选模型首次使用需准备权重。OCR 不可用时记录警告，缺少刻度时不推算数值。
+
+### 训练和使用专属适配器
+
+在已安装兼容的 GPU 版 PyTorch（2.4 以上）和 torchvision、备好基础权重的环境运行。示例会训练并保存 PEFT 权重，仓库未附已训练的 8B 权重。
+
+```bash
+python -m pip install -r requirements-encoding-lora.txt
+python -m science_image.encoding.train --model Qwen/Qwen3-VL-8B-Instruct --charts 360 --out adapters/encoding
+python detect.py "real/experiment figure/2308.14409_fig4.png" --encoding-lora adapters/encoding --out results/chart-lora.json
+```
+
+`--encoding-lora` 自动启用工具。本地传训练产物目录，API 传服务端已经挂载的 LoRA 别名，`--model` 仍为基础模型。训练脚本用 Matplotlib 按已知绘图参数构造样本，每图生成规划与证据分析两个目标，只更新语言层注意力的 LoRA 参数。样本覆盖图类、坐标类型、位置、工具选择、数值偏差和替代解释，不使用真假标签。该模式包含辅助任务微调。
+
+`image.encoding` 保存原图像素框、计划、工具名单、读数、警告和可复核偏差。图中有多个面板时只选一个清晰图表。颜色、轮廓和几何表均为估计，几何表依赖同一组测量。自动核对数值以带明确上方标签的普通竖柱和散点为主。双纵轴、断轴或校准失败时跳过相关数值核对。检查 `check_again` 的标签框和图形框，排除误读、舍入或人工标注错误后再解读，不能据此直接判定来源。

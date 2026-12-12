@@ -76,7 +76,8 @@ def decision(data, eligible):
     return {"label": label, "evidence_ids": ids, "explanation": explanation}
 
 
-def run(views, model, progress=lambda message: None, mode="agents", binary=False):
+def run(views, model, progress=lambda message: None, mode="agents", binary=False, *,
+        encoding_tools=False, encoding_ocr="tesseract", pp_table=False):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -85,13 +86,19 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     paper = views.profile == "paper"
     system = BASE + (PAPER_CONTEXT if paper else "")
 
-    def ask(stage, prompt, images, validate, recover=None):
+    adapter = getattr(model, "encoding_lora", None)
+    use_tools = bool(encoding_tools or adapter or pp_table or encoding_ocr != "tesseract")
+    if use_tools and (not paper or mode != "agents"):
+        raise ValueError("图表工具和专属 LoRA 仅用于 paper + agents。")
+
+    def ask(stage, prompt, images, validate, recover=None, *, encoding_role=False):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
         progress(stage)
         feedback = ""
         for attempt in (1, 2):
             attempts[stage] = attempt
-            answer = model.ask(system, prompt + feedback, images)
+            query = model.ask_encoding if encoding_role and adapter else model.ask
+            answer = query(system, prompt + feedback, images)
             parsed = None
             try:
                 parsed = try_parse_json_strict(answer)
@@ -145,6 +152,14 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             regions.extend(additions)
             images.append(views.sheet([(role, region) for region in additions]))
         prompt = expert_prompt(role, regions, task)
+        use_encoding = role == "encoding" and use_tools
+        if use_encoding:
+            from . import encoding
+            plan = ask("图表取证规划", encoding.PLANNER, [views.overview], encoding.plan, encoding_role=True)
+            measurements = encoding.measure(views.image, plan, encoding_ocr, pp_table)
+            measurements["adapter"] = adapter
+            views.info["encoding"] = measurements
+            prompt += encoding.evidence_prompt(measurements)
         if paper and role == "panels":
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
@@ -174,7 +189,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             prompt += " Z 表示从原图按位置取出的局部，编号只供定位。每条观察应指出能看清的具体对象。"
         inspections[role], result = ask(
             name, prompt, images, lambda d: observation(d, regions),
-            lambda d: recover_observations(d, regions)
+            lambda d: recover_observations(d, regions), encoding_role=use_encoding
         )
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})

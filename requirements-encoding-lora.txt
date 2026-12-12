@@ -1,0 +1,4 @@
+-r requirements-encoding.txt
+-r requirements-image-local.txt
+peft==0.18.1
+matplotlib>=3.8,<4

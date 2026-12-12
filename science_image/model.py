@@ -1,5 +1,7 @@
 """两个模型入口共用同一种调用方式：输入提示词和 PIL 图像，返回一段文字。"""
 
+from contextlib import nullcontext
+
 import base64
 import io
 import json
@@ -13,7 +15,12 @@ MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 class HttpModel:
     """连接已启动的视觉模型服务。图片用 PNG 传输，不引入额外 JPEG 压缩。"""
 
-    def __init__(self, model, base_url, timeout=600):
+    def __init__(self, model, base_url, timeout=600, encoding_lora=None):
+        self.encoding_lora = encoding_lora
+        if encoding_lora:
+            if encoding_lora == model:
+                raise ValueError('服务端 LoRA 别名必须与基础模型名不同。')
+            self.ask_encoding = HttpModel(encoding_lora, base_url, timeout).ask
         self.model = model
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.timeout = timeout
@@ -54,7 +61,7 @@ class HttpModel:
 class LocalModel:
     """直接加载一份 Qwen3-VL 权重，所有角色依次复用。"""
 
-    def __init__(self, model):
+    def __init__(self, model, encoding_lora=None):
         try:
             import torch
             from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -71,7 +78,22 @@ class LocalModel:
             model, dtype=dtype, device_map={"": 0}, attn_implementation="sdpa"
         ).eval()
 
+        self.encoding_lora = encoding_lora
+        if encoding_lora:
+            from peft import PeftModel
+            self.network = PeftModel.from_pretrained(
+                self.network, encoding_lora, adapter_name="encoding", is_trainable=False
+            ).eval()
+
+    def ask_encoding(self, system, prompt, images):
+        return self._generate(system, prompt, images)
+
     def ask(self, system, prompt, images):
+        # Even after a retry or exception only Agent 1 can use the adapter.
+        with self.network.disable_adapter() if self.encoding_lora else nullcontext():
+            return self._generate(system, prompt, images)
+
+    def _generate(self, system, prompt, images):
         # 先套用模型自带的聊天模板，再把 PIL 像素交给视觉处理器。
         parts = [{"type": "image"} for _ in images] + [{"type": "text", "text": prompt}]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": parts}]
