@@ -15,12 +15,17 @@ MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 class HttpModel:
     """连接已启动的视觉模型服务。图片用 PNG 传输，不引入额外 JPEG 压缩。"""
 
-    def __init__(self, model, base_url, timeout=600, encoding_lora=None):
+    def __init__(self, model, base_url, timeout=600, encoding_lora=None, connections_lora=None):
         self.encoding_lora = encoding_lora
         if encoding_lora:
             if encoding_lora == model:
                 raise ValueError('服务端 LoRA 别名必须与基础模型名不同。')
             self.ask_encoding = HttpModel(encoding_lora, base_url, timeout).ask
+        self.connections_lora = connections_lora
+        if connections_lora:
+            if connections_lora in (model, encoding_lora):
+                raise ValueError("流程角色的 LoRA 别名须与基础模型及图表适配器不同。")
+            self.ask_connections = HttpModel(connections_lora, base_url, timeout).ask
         self.model = model
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.timeout = timeout
@@ -61,7 +66,7 @@ class HttpModel:
 class LocalModel:
     """直接加载一份 Qwen3-VL 权重，所有角色依次复用。"""
 
-    def __init__(self, model, encoding_lora=None):
+    def __init__(self, model, encoding_lora=None, connections_lora=None):
         try:
             import torch
             from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -79,18 +84,38 @@ class LocalModel:
         ).eval()
 
         self.encoding_lora = encoding_lora
-        if encoding_lora:
+        self.connections_lora = connections_lora
+        if connections_lora and connections_lora == encoding_lora:
+            raise ValueError("请为两个角色分别指定适配器。")
+        adapters = [(name, path) for name, path in (
+            ("encoding", encoding_lora), ("connections", connections_lora)) if path]
+        if adapters:
             from peft import PeftModel
+            first, path = adapters[0]
             self.network = PeftModel.from_pretrained(
-                self.network, encoding_lora, adapter_name="encoding", is_trainable=False
-            ).eval()
+                self.network, path, adapter_name=first, is_trainable=False)
+            for name, path in adapters[1:]:
+                self.network.load_adapter(path, adapter_name=name, is_trainable=False)
+            self.network.eval()
 
-    def ask_encoding(self, system, prompt, images):
+    def _with_adapter(self, role, system, prompt, images):
+        if not getattr(self, role + "_lora", None):
+            return self.ask(system, prompt, images)
+        if self.network.active_adapter != role:
+            self.network.set_adapter(role)
+            # PEFT set_adapter can re-enable gradients on the selected adapter.
+            self.network.requires_grad_(False)
         return self._generate(system, prompt, images)
 
+    def ask_encoding(self, system, prompt, images):
+        return self._with_adapter("encoding", system, prompt, images)
+
+    def ask_connections(self, system, prompt, images):
+        return self._with_adapter("connections", system, prompt, images)
+
     def ask(self, system, prompt, images):
-        # Even after a retry or exception only Agent 1 can use the adapter.
-        with self.network.disable_adapter() if self.encoding_lora else nullcontext():
+        adapted = self.encoding_lora or getattr(self, "connections_lora", None)
+        with self.network.disable_adapter() if adapted else nullcontext():
             return self._generate(system, prompt, images)
 
     def _generate(self, system, prompt, images):

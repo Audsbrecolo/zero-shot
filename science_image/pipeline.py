@@ -77,7 +77,8 @@ def decision(data, eligible):
 
 
 def run(views, model, progress=lambda message: None, mode="agents", binary=False, *,
-        encoding_tools=False, encoding_ocr="tesseract", pp_table=False):
+        encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
+        connections_tools=False, connections_ocr="tesseract"):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -88,16 +89,22 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     adapter = getattr(model, "encoding_lora", None)
     use_tools = bool(encoding_tools or adapter or pp_table or encoding_ocr != "tesseract")
-    if use_tools and (not paper or mode != "agents"):
-        raise ValueError("图表工具和专属 LoRA 仅用于 paper + agents。")
+    connections_adapter = getattr(model, "connections_lora", None)
+    use_links = bool(connections_tools or connections_adapter or connections_ocr != "tesseract")
+    if (use_tools or use_links) and (not paper or mode != "agents"):
+        raise ValueError("图表、流程工具和专属 LoRA 仅用于 paper + agents。")
 
-    def ask(stage, prompt, images, validate, recover=None, *, encoding_role=False):
+    def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
         progress(stage)
         feedback = ""
         for attempt in (1, 2):
             attempts[stage] = attempt
-            query = model.ask_encoding if encoding_role and adapter else model.ask
+            query = model.ask
+            if adapter_role == "encoding" and adapter:
+                query = model.ask_encoding
+            if adapter_role == "connections" and connections_adapter:
+                query = model.ask_connections
             answer = query(system, prompt + feedback, images)
             parsed = None
             try:
@@ -155,11 +162,23 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         use_encoding = role == "encoding" and use_tools
         if use_encoding:
             from . import encoding
-            plan = ask("图表取证规划", encoding.PLANNER, [views.overview], encoding.plan, encoding_role=True)
+            plan = ask("图表取证规划", encoding.PLANNER, [views.overview], encoding.plan, adapter_role="encoding")
             measurements = encoding.measure(views.image, plan, encoding_ocr, pp_table)
             measurements["adapter"] = adapter
             views.info["encoding"] = measurements
             prompt += encoding.evidence_prompt(measurements)
+        if role == "connections" and use_links:
+            from . import connections
+            plan = ask("连接关系规划", connections.PLANNER, [views.overview],
+                       connections.plan, adapter_role="connections")
+            links = connections.measure(views.image, plan, connections_ocr)
+            links["adapter"] = connections_adapter
+            views.info["connections"] = links
+            if "detail_xyxy" in links:
+                views.boxes["CONNECT"] = [tuple(links["detail_xyxy"])]
+                regions.append("CONNECT")
+                images.append(views.sheet([("connections", "CONNECT")]))
+            prompt = expert_prompt(role, regions, task) + connections.evidence_prompt(links)
         if paper and role == "panels":
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
@@ -189,7 +208,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             prompt += " Z 表示从原图按位置取出的局部，编号只供定位。每条观察应指出能看清的具体对象。"
         inspections[role], result = ask(
             name, prompt, images, lambda d: observation(d, regions),
-            lambda d: recover_observations(d, regions), encoding_role=use_encoding
+            lambda d: recover_observations(d, regions), adapter_role=role if paper else None
         )
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})

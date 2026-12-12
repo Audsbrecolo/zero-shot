@@ -39,6 +39,9 @@ def main():
     parser.add_argument("--encoding-lora", help="仅用于数据与视觉编码的本地 PEFT 目录或 API 服务端 LoRA 别名，自动启用工具")
     parser.add_argument("--encoding-ocr", choices=("tesseract", "paddle"), default="tesseract")
     parser.add_argument("--pp-chart2table", action="store_true", help="在几何还原表外增加 PP-Chart2Table 读数")
+    parser.add_argument("--connections-tools", action="store_true", help="启用流程与连接关系角色的路径规划和测量")
+    parser.add_argument("--connections-lora", help="流程角色专属的本地 PEFT 目录或 API 服务端别名，自动启用连接工具")
+    parser.add_argument("--connections-ocr", choices=("tesseract", "paddle"), default="tesseract")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
     args = parser.parse_args()
@@ -49,19 +52,22 @@ def main():
         if args.out and args.out.resolve() == args.image.resolve():
             raise ValueError("报告和输入图片需要使用不同路径。")
         enabled = bool(args.encoding_tools or args.encoding_lora or args.pp_chart2table or args.encoding_ocr == "paddle")
-        if enabled and (args.mode != "agents" or args.profile != "paper"):
-            raise ValueError("图表工具和专属 LoRA 仅用于 paper + agents。")
+        links = bool(args.connections_tools or args.connections_lora or args.connections_ocr == "paddle")
+        if (enabled or links) and (args.mode != "agents" or args.profile != "paper"):
+            raise ValueError("图表、流程工具和专属 LoRA 仅用于 paper + agents。")
         if enabled:
             from science_image import encoding  # Check tool dependencies before loading the model.
+        if links:
+            from science_image import connections
         views = ImageViews(args.image, profile=args.profile)
         print("正在准备视觉模型…", file=sys.stderr, flush=True)
         if args.backend == "local":
-            model = LocalModel(args.model, encoding_lora=args.encoding_lora)
+            model = LocalModel(args.model, encoding_lora=args.encoding_lora, connections_lora=args.connections_lora)
         else:
-            model = HttpModel(args.model, args.base_url, encoding_lora=args.encoding_lora)
+            model = HttpModel(args.model, args.base_url, encoding_lora=args.encoding_lora, connections_lora=args.connections_lora)
         report = run(views, model, lambda stage: print("正在执行：" + stage, file=sys.stderr, flush=True), mode=args.mode,
                      binary=args.binary, encoding_tools=enabled, encoding_ocr=args.encoding_ocr,
-                     pp_table=args.pp_chart2table)
+                     pp_table=args.pp_chart2table, connections_tools=links, connections_ocr=args.connections_ocr)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]

@@ -48,3 +48,24 @@ python detect.py "real/experiment figure/2308.14409_fig4.png" --encoding-lora ad
 `--encoding-lora` 自动启用工具。本地传训练产物目录，API 传服务端已经挂载的 LoRA 别名，`--model` 仍为基础模型。训练脚本用 Matplotlib 按已知绘图参数构造样本，每图生成规划与证据分析两个目标，只更新语言层注意力的 LoRA 参数。样本覆盖图类、坐标类型、位置、工具选择、数值偏差和替代解释，不使用真假标签。该模式包含辅助任务微调。
 
 `image.encoding` 保存原图像素框、计划、工具名单、读数、警告和可复核偏差。图中有多个面板时只选一个清晰图表。颜色、轮廓和几何表均为估计，几何表依赖同一组测量。自动核对数值以带明确上方标签的普通竖柱和散点为主。双纵轴、断轴或校准失败时跳过相关数值核对。检查 `check_again` 的标签框和图形框，排除误读、舍入或人工标注错误后再解读，不能据此直接判定来源。
+
+## Agent 2 流程与连接关系
+
+在 `paper` 的 `agents` 模式下加 `--connections-tools`，即可用基础模型规划并调用连接工具。加 `--connections-lora` 会自动启用工具，仅在流程规划和流程取证时使用指定适配器。两个选项都不传时保持原流程。
+
+```bash
+# 已启动兼容的图文模型服务时，使用基础模型和连接工具
+python -m pip install -r requirements-connections.txt
+python detect.py "real/illustration/2504.02160_fig2.png" --backend api --connections-tools --out flow.json
+
+# 本地训练和推理，需已安装与 GPU 配套的 PyTorch 和 torchvision，并备好 Qwen3-VL 基础权重
+python -m pip install -r requirements-connections-lora.txt
+python -m science_image.connections.train --diagrams 420 --out adapters/connections
+python detect.py "real/illustration/2504.02160_fig2.png" --connections-lora adapters/connections --out flow-lora.json
+```
+
+本地使用独立 PEFT 目录，服务端使用已挂载的独立模型别名。可同时指定 `--encoding-lora` 和 `--connections-lora`。其他角色、复核、裁决和实验二选一使用基础模型。默认调用 Tesseract（eng），也可安装 PaddleOCR 后单独指定 `--connections-ocr paddle`。缺少 OCR 时记录警告并继续几何分析。
+
+训练脚本按种子生成 14 类合成样例，每幅产生工具规划和观察复核两个训练目标。训练覆盖图类、节点框、箭头、路径、交叉与分支、选用工具、拓扑疑点及正常解释，不使用真假标签。此模式包含辅助任务微调。仓库未附已训练的 8B 适配器权重。
+
+`image.connections` 保存选定面板、实际调用的工具及测量结果。节点框来源为 `contour` 或模型建议的 `hint`。节点、线段和交叉点使用面板像素坐标，乘以 `frame.scale` 再加 `frame.origin` 可还原原图位置。箭头索引从 0 开始。拓扑检查仅将有明确方向的连接计入有向边，另存方向不明的路径。未标记交叉保留歧义，反馈环、虚线和未找到路径都不能单独说明图片来源。拓扑检查发现待核对端点时，额外截取一处原图局部 `CONNECT` 供角色和复核流程引用。

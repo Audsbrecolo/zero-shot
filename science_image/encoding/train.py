@@ -39,7 +39,7 @@ def batch(processor, images, prompt, answer):
     return inputs
 
 
-def train(args):
+def train(args, *, pair_factory=pairs):
     import torch
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration, set_seed
     if args.out.exists() and any(args.out.iterdir()):
@@ -67,7 +67,7 @@ def train(args):
         random.Random(args.seed+epoch).shuffle(order)
         total = len(order)*2
         for i, index in enumerate(order):
-            for j, example in enumerate(pairs(index, args.seed)):
+            for j, example in enumerate(pair_factory(index, args.seed)):
                 step = 2*i+j
                 group = min(args.accumulate, total-step//args.accumulate*args.accumulate)
                 inputs = batch(processor, *example).to(device)
