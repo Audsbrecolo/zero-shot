@@ -1,0 +1,7 @@
+-r requirements-image.txt
+# Install the PyTorch / torchvision pair for your CPU or CUDA environment first.
+diffusers==0.35.2
+lpips==0.1.4
+accelerate>=1,<2
+huggingface-hub>=0.34,<1
+safetensors>=0.4

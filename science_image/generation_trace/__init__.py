@@ -54,7 +54,7 @@ def _candidate(index, patch, mode):
     }
 
 
-def measure(image, info=None):
+def measure(image, info=None, *, aeroblade=None):
     """Measure the oriented image at native resolution. Never read labels or paths."""
     mask, mask_info = semantic_mask_tool.build(image, info or {})
     gray = np.asarray(image.convert("L"))
@@ -95,7 +95,7 @@ def measure(image, info=None):
         str(k): {"measured": len(v), "mean_radial_power": np.mean(v, axis=0).round(8).tolist()}
         for k, v in radial.items()
     }
-    return {
+    report = {
         "status": "review" if candidates else ("no_stable_pattern" if scales else "insufficient_texture"),
         "size": list(image.size),
         "mask": mask_info,
@@ -112,3 +112,27 @@ def measure(image, info=None):
         "details": details,
         "candidates": candidates,
     }
+    if aeroblade is not None:
+        # Reconstruct the entire RGB figure. Mask boundaries would change the distance.
+        result = aeroblade.measure(image)
+        report["aeroblade"] = result
+        report["texture_status"] = report["status"]
+        report["status"] = "review"
+        report["summary"]["texture_candidates"] = len(candidates)
+        w, h = result["measured_size"]
+        candidates.append(
+            {
+                "id": "T_AE",
+                "role": "generation_trace",
+                "region": "ALL",
+                "location": "整幅插图",
+                "finding": (
+                    f"AEROBLADE 对整图按 {w}×{h} 像素测量，{len(result['models'])} 个自编码器"
+                    f"的最小 LPIPS-VGG 第二层重建误差为 {result['min_error']:.7g}。"
+                ),
+                "alternative": "图表留白、简单几何、重采样及压缩都会影响误差。无校准阈值，不能从误差判断来源。",
+                "direction": "neutral",
+            }
+        )
+        report["summary"]["candidates"] = len(candidates)
+    return report

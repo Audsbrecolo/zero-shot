@@ -6,7 +6,7 @@ from copy import copy
 
 from core.common import try_parse_json_strict
 from .paper import PAPER_CONTEXT, PAPER_ROLES
-from .prompts import (BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
+from .prompts import (AE_REVIEW, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
                       VERDICT, VERDICTS, expert_prompt)
 from .views import REGIONS, measure_text_edges, measure_whitespace
 
@@ -82,7 +82,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
-        panels_tools=False, panels_ocr="tesseract", trace_tools=False):
+        panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -90,6 +90,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     inspections = {}
     format_notes = {}
     paper = views.profile == "paper"
+    trace_tools = trace_tools or aeroblade is not None
     system = BASE + (PAPER_CONTEXT if paper else "")
 
     adapter = getattr(model, "encoding_lora", None)
@@ -267,7 +268,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     if trace_tools:
         from . import generation_trace
         progress("生成痕迹测量")
-        trace = generation_trace.measure(views.image, views.info)
+        trace = generation_trace.measure(views.image, views.info, aeroblade=aeroblade)
         views.info["generation_trace"] = trace
         inspections["generation_trace"] = {"status": trace["status"], **trace["summary"]}
         for key, box in trace["details"].items():
@@ -279,9 +280,12 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
 
     ids = [e["id"] for e in candidates]
-    crops = views.sheet([(e["id"], e["region"]) for e in candidates])
+    # T_AE describes the overview already supplied to the reviewer.
+    crops = views.sheet([(e["id"], e["region"]) for e in candidates if e["id"] != "T_AE"])
     images = [views.overview] + ([crops] if crops is not None else [])
-    review_task = REVIEW + (TRACE_REVIEW if trace_ids else "")
+    review_task = REVIEW + (TRACE_REVIEW if trace_ids - {"T_AE"} else "")
+    if "T_AE" in trace_ids:
+        review_task += AE_REVIEW
     review_task += "\n候选证据：" + pack(candidates) + "\n本图需逐一复核的 ID：" + pack(ids)
     checked = ask("证据复核", review_task, images, lambda d: review(d, ids))
     for item in checked:

@@ -34,6 +34,13 @@ def score(manifest, binary=False):
             config["profile"] = report.get("profile", "microscopy")
             if "generation_trace" in report["image"]:
                 config["trace_tools"] = True
+                ae = report["image"]["generation_trace"].get("aeroblade")
+                if ae:
+                    config["aeroblade"] = {
+                        "metric": ae["metric"], "max_side": ae["max_side"], "seed": ae["seed"],
+                        "models": [{k: v for k, v in model.items() if k not in ("padded_size", "error")}
+                                   for model in ae["models"]],
+                    }
             if settings is not None and config != settings:
                 raise ValueError(f"第 {n} 行的模型、后端或运行模式不同，请分开统计。")
             settings = config

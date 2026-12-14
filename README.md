@@ -57,6 +57,33 @@ python detect.py "real/experiment figure/2308.14409_fig4.png" --backend api --en
 - 联合检测时，`T1` 等线索与原有 `E1` 等观察一同复核。仅保留的线索进入裁决，方向固定为 `neutral`。只有痕迹线索时主裁决为 `uncertain`。弃判后的实验二选一不使用这些线索。
 - `--trace-only` 不给出来源标签。统计准确率时使用联合检测的报告，并将开启与关闭此分支的实验分开统计。
 
+### 可选的第七个工具 AEROBLADE
+
+[aeroblade_tool.py](science_image/generation_trace/aeroblade_tool.py) 按 [CVPR 2024 论文](https://openaccess.thecvf.com/content/CVPR2024/papers/Ricker_AEROBLADE_Training-Free_Detection_of_Latent_Diffusion_Images_Using_Autoencoder_Reconstruction_CVPR_2024_paper.pdf) 和[作者实现](https://github.com/jonasricker/aeroblade)计算整图自编码器重建误差。只用冻结的自编码器和 VGG 感知距离模型，无需训练、LoRA 或扩散去噪。已有命令保持原行为，单独使用 `--trace-tools` 不会加载这些权重。
+
+先安装适合当前环境的 PyTorch 和 torchvision。首次启用时需要下载对应的自编码器和 VGG16 权重，后续可使用缓存。默认使用 CPU 和一个 SD1 自编码器以减少资源占用。可用 `--aeroblade-device cuda` 指定可用的 CUDA 设备。
+
+```bash
+python -m pip install -r requirements-aeroblade.txt
+
+# 独立运行七项测量，无需启动 Qwen
+python detect.py "real/experiment figure/2308.14409_fig4.png" --trace-only --aeroblade --out results/ae.json
+
+# 同一张图分别用三个自编码器重建，重复提供 --aeroblade-ae 即可启用
+python detect.py "real/experiment figure/2308.14409_fig4.png" --trace-only --aeroblade-ae sd1 --aeroblade-ae sd2 --aeroblade-ae kd21 --out results/ae-three.json
+
+# 原有多角色流程加上七项测量。使用已开启的图文模型 API
+python detect.py "real/experiment figure/2308.14409_fig4.png" --backend api --aeroblade --out results/ae-joint.json
+```
+
+联合模式中，`--aeroblade` 自动开启 `--trace-tools`，可与四个角色各自的工具开关合用。自编码器在运行脚本的机器上执行。预设为 SD1.1 的 VAE（`sd1`，FP16 权重以 FP32 计算）、SD2 Base 的 VAE（`sd2`，使用社区镜像）和 Kandinsky 2.1 的 MoVQ（`kd21`）。也可将 `--aeroblade-ae` 指向含有 `config.json` 和 Safetensors 权重的本地 Diffusers AutoencoderKL 或 VQModel 目录。
+
+为控制大幅论文插图的显存和内存占用，整图 RGB 输入默认按比例缩至长边最多 512 像素，不放大小图。可用 `--aeroblade-max-side` 调整，测量短边至少需要 16 像素。对齐尺寸所需的右侧及底部填充在比较前去除。每幅图独立使用随机种子 1。六个基础工具仍在原尺寸运行，文字遮罩不应用于重建输入。
+
+在报告的 `image.generation_trace.aeroblade` 下，`models` 记录各模型的 LPIPS-VGG 第二层误差，`min_error` 取最小值，`score` 为其相反数。分数越高表示越容易重建。`best_model` 只标明本次误差最小的自编码器。保持相同的自编码器组合和测量尺寸配置，才能在不同图片之间比较。
+
+仅将整图结果作为一条中性线索 `T_AE` 送入复核。留白、规则线条、缩放和压缩都会影响误差。不能由此认定生成器、推断来源概率或单独判定真假。启用后，`texture_status` 保留原六项的测量状态，`status` 覆盖整个分支。独立测量报告中的 `calls` 只统计多模态大模型调用次数。
+
 ## 数据与视觉编码 Agent 的工具及 LoRA
 
 加 `--encoding-tools` 让该角色先选图表、横纵轴类型、绘图区及工具，再结合测量结果复核。默认命令保持原流程。仅支持 `--profile paper --mode agents`，其他三个角色、复核与裁决使用基础模型。
