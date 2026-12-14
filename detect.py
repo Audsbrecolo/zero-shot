@@ -49,6 +49,10 @@ def main():
     parser.add_argument("--panels-tools", action="store_true", help="启用面板定位、对应关系和局部匹配")
     parser.add_argument("--panels-lora", help="面板角色的本地 PEFT 目录或 API 别名，自动启用面板工具")
     parser.add_argument("--panels-ocr", choices=("tesseract", "paddle"), default="tesseract")
+    trace = parser.add_mutually_exclusive_group()
+    trace.add_argument("--trace-tools", action="store_true", help="向论文插图复核流程加入中性的生成痕迹线索")
+    trace.add_argument("--trace-only", action="store_true", help="只在 CPU 上测量生成痕迹，不加载模型、不判断来源")
+    parser.add_argument("--trace-ocr", action="store_true", help="仅配合 --trace-only，用 Tesseract 定位并遮挡文字")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
     args = parser.parse_args()
@@ -62,7 +66,12 @@ def main():
         links = bool(args.connections_tools or args.connections_lora or args.connections_ocr == "paddle")
         notes = bool(args.notation_tools or args.notation_lora or args.notation_ocr == "paddle" or args.pp_formula)
         panel_tools = bool(args.panels_tools or args.panels_lora or args.panels_ocr == "paddle")
-        if (enabled or links or notes or panel_tools) and (args.mode != "agents" or args.profile != "paper"):
+        agent_tools = enabled or links or notes or panel_tools
+        if args.trace_ocr and not args.trace_only:
+            raise ValueError("--trace-ocr 仅用于 --trace-only，联合检测时会复用已启用角色的定位结果。")
+        if args.trace_only and (agent_tools or args.binary):
+            raise ValueError("--trace-only 只做像素测量，不能与角色工具、LoRA 或 --binary 同用。")
+        if (agent_tools or args.trace_tools or args.trace_only) and (args.mode != "agents" or args.profile != "paper"):
             raise ValueError("论文插图工具和专属 LoRA 仅用于 paper + agents。")
         if enabled:
             from science_image import encoding  # Check tool dependencies before loading the model.
@@ -73,6 +82,27 @@ def main():
         if panel_tools:
             from science_image import panels
         views = ImageViews(args.image, profile=args.profile)
+        if args.trace_only:
+            from science_image.generation_trace import measure
+            if args.trace_ocr:
+                from science_image import encoding
+                plan = dict(chart="other", x_scale="none", y_scale="none", plot=[0, 0, 1000, 1000],
+                            colorbar=None, tools=["ocr"])
+                text_regions = encoding.measure(views.image, plan)
+                if text_regions["warnings"]:
+                    raise RuntimeError("文字遮罩测量失败，" + "，".join(text_regions["warnings"]))
+                views.info["encoding"] = text_regions
+                if not text_regions.get("ocr"):
+                    print("未定位到文字框，本图只做像素测量。", file=sys.stderr)
+            result = measure(views.image, views.info)
+            views.info["generation_trace"] = result
+            counts = result["summary"]
+            print(f"测量状态 {result['status']}，有效图块 {counts['measured']}/{counts['sampled']}，"
+                  f"待复核线索 {counts['candidates']} 条。未调用模型，未判断来源。")
+            if args.out:
+                save_report({"mode": "trace_only", "calls": 0, "image": views.info}, args.out)
+                print(f"完整报告：{args.out}")
+            return 0
         print("正在准备视觉模型…", file=sys.stderr, flush=True)
         adapters = dict(encoding_lora=args.encoding_lora, connections_lora=args.connections_lora,
                         notation_lora=args.notation_lora, panels_lora=args.panels_lora)
@@ -84,7 +114,7 @@ def main():
                      binary=args.binary, encoding_tools=enabled, encoding_ocr=args.encoding_ocr,
                      pp_table=args.pp_chart2table, connections_tools=links, connections_ocr=args.connections_ocr,
                      notation_tools=notes, notation_ocr=args.notation_ocr, pp_formula=args.pp_formula,
-                     panels_tools=panel_tools, panels_ocr=args.panels_ocr)
+                     panels_tools=panel_tools, panels_ocr=args.panels_ocr, trace_tools=args.trace_tools)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]

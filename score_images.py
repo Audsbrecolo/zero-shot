@@ -28,8 +28,12 @@ def score(manifest, binary=False):
             report = json.loads((manifest.parent / row["report"]).read_text(encoding="utf-8"))
             if report["image"]["sha256"] != digest:
                 raise ValueError(f"第 {n} 行报告与图片的 SHA-256 不一致。")
+            if report.get("mode") == "trace_only":
+                raise ValueError(f"第 {n} 行只有痕迹测量，没有来源预测，不能统计准确率。")
             config = {k: report[k] for k in ("model", "backend", "mode")}
             config["profile"] = report.get("profile", "microscopy")
+            if "generation_trace" in report["image"]:
+                config["trace_tools"] = True
             if settings is not None and config != settings:
                 raise ValueError(f"第 {n} 行的模型、后端或运行模式不同，请分开统计。")
             settings = config

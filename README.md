@@ -24,6 +24,39 @@
 - 用编辑器打开 JSON。`inspections` 写每个角色检查了什么，`candidates` 给出区域和替代解释，`reviews` 解释哪些观察得以保留。`image.boxes_xyxy` 可定位回原图。
 
 
+## 生成痕迹辅助分支
+
+在原来的 `paper` + `agents` 命令上加 `--trace-tools` 即可启用。它在四个角色取证后、统一复核前运行，使用 CPU，不训练或加载新权重，不增加模型调用阶段。默认关闭，便于在同一批图上做开关对照。
+
+```bash
+# 只测量原图像素。安装 requirements-image.txt 即可，无需模型或 GPU
+python detect.py "real/experiment figure/2308.14409_fig4.png" --trace-only --out results/pixels.json
+
+# 离线文字遮罩对照。另需 requirements-encoding.txt 以及 Tesseract 和 eng 语言包
+python detect.py "real/experiment figure/2308.14409_fig4.png" --trace-only --trace-ocr --out results/masked.json
+
+# 连接已经启动的图文服务，复用四个角色的定位结果。需安装相应工具依赖
+python detect.py "real/experiment figure/2308.14409_fig4.png" --backend api --encoding-tools --connections-tools --notation-tools --panels-tools --trace-tools --out results/joint.json
+```
+
+六个工具位于 [science_image/generation_trace](science_image/generation_trace)。使用方向校正后的原尺寸图像，依照现有显示规则处理透明背景和高位深，再转为 8 位亮度。坐标框按原图左上角起算，右、下边界不计入。
+
+| 文件 | 测量或筛选内容 |
+| --- | --- |
+| `semantic_mask_tool.py` | 复用已有文字框、图表元素、连接路径和面板边界。跳过触及遮罩的图块，保留面板内部。 |
+| `patch_statistics_tool.py` | 按 32、64、128、256 像素边长各取至多 64 块，计算熵、方差、梯度、主灰度占比及直线跳变比例。 |
+| `noise_residual_tool.py` | 从亮度中减去平滑成分，记录有符号残差的标准差及中位绝对偏差。 |
+| `frequency_tool.py` | 加窗后计算二维频谱、径向功率、峰值比和高频能量占比。 |
+| `autocorrelation_tool.py` | 对同一残差做零填充自相关，测量非中心峰及像素偏移。 |
+| `trace_reliability_tool.py` | 排除低纹理与强直线，检查两个指标，平移图块复测，合并重叠或同频线索，最多保留三条。 |
+
+**如何读报告**　查看 `image.generation_trace`。其中 `mask.sources` 记录实际用到的遮罩来源。未得到定位框时标为 `pixel_only`，不会自动启动其他角色的工具。`patches` 记录采样框、排除原因与复测结果，`limits` 为固定的经验筛选条件，未经概率校准。
+
+- `review` 表示有稳定重复纹理待复核。图表网格、重复符号、自然纹理、缩放与压缩均可能产生类似现象。
+- `no_stable_pattern` 表示有可测图块，但没有通过复测的线索。`insufficient_texture` 表示缺少可测图块。两者都不能证明图片真实。
+- 联合检测时，`T1` 等线索与原有 `E1` 等观察一同复核。仅保留的线索进入裁决，方向固定为 `neutral`。只有痕迹线索时主裁决为 `uncertain`。弃判后的实验二选一不使用这些线索。
+- `--trace-only` 不给出来源标签。统计准确率时使用联合检测的报告，并将开启与关闭此分支的实验分开统计。
+
 ## 数据与视觉编码 Agent 的工具及 LoRA
 
 加 `--encoding-tools` 让该角色先选图表、横纵轴类型、绘图区及工具，再结合测量结果复核。默认命令保持原流程。仅支持 `--profile paper --mode agents`，其他三个角色、复核与裁决使用基础模型。

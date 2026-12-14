@@ -2,10 +2,12 @@
 
 import json
 import time
+from copy import copy
 
 from core.common import try_parse_json_strict
 from .paper import PAPER_CONTEXT, PAPER_ROLES
-from .prompts import BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, VERDICT, VERDICTS, expert_prompt
+from .prompts import (BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
+                      VERDICT, VERDICTS, expert_prompt)
 from .views import REGIONS, measure_text_edges, measure_whitespace
 
 def field(item, name, choices=None):
@@ -80,10 +82,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
-        panels_tools=False, panels_ocr="tesseract"):
+        panels_tools=False, panels_ocr="tesseract", trace_tools=False):
     start = time.monotonic()
     attempts = {}
     candidates = []
+    trace_ids = set()
     inspections = {}
     format_notes = {}
     paper = views.profile == "paper"
@@ -97,8 +100,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_notes = bool(notation_tools or notation_adapter or notation_ocr != "tesseract" or pp_formula)
     panels_adapter = getattr(model, "panels_lora", None)
     use_panels = bool(panels_tools or panels_adapter or panels_ocr != "tesseract")
-    if (use_tools or use_links or use_notes or use_panels) and (not paper or mode != "agents"):
+    if (use_tools or use_links or use_notes or use_panels or trace_tools) and (not paper or mode != "agents"):
         raise ValueError("论文插图工具和专属 LoRA 仅用于 paper + agents。")
+    if trace_tools:
+        # A caller can reuse the same image for a paired run with the branch disabled.
+        views = copy(views)
+        views.boxes = views.boxes.copy()
+        views.info = dict(views.info, boxes_xyxy=views.boxes)
+        for key in ("encoding", "connections", "notation", "panels"):
+            views.info.pop(key, None)
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
@@ -137,7 +147,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             if verdict["label"] != "uncertain":
                 comparison = {"label": verdict["label"], "explanation": verdict["explanation"], "basis": "primary"}
             else:
-                retained = {r["id"]: r for r in reviews if r["status"] == "keep"}
+                retained = {r["id"]: r for r in reviews if r["status"] == "keep" and r["id"] not in trace_ids}
                 support = [{"finding": e["finding"], "review": retained[e["id"]]["reason"],
                             "alternative": e["alternative"]} for e in candidates if e["id"] in retained]
                 def read_choice(obj):
@@ -254,19 +264,36 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
 
+    if trace_tools:
+        from . import generation_trace
+        progress("生成痕迹测量")
+        trace = generation_trace.measure(views.image, views.info)
+        views.info["generation_trace"] = trace
+        inspections["generation_trace"] = {"status": trace["status"], **trace["summary"]}
+        for key, box in trace["details"].items():
+            views.boxes[key] = [tuple(box)]
+        candidates.extend(trace["candidates"])
+        trace_ids.update(e["id"] for e in trace["candidates"])
+
     def pack(items):
         return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
 
     ids = [e["id"] for e in candidates]
     crops = views.sheet([(e["id"], e["region"]) for e in candidates])
     images = [views.overview] + ([crops] if crops is not None else [])
-    review_task = REVIEW + "\n候选证据：" + pack(candidates) + "\n本图需逐一复核的 ID：" + pack(ids)
+    review_task = REVIEW + (TRACE_REVIEW if trace_ids else "")
+    review_task += "\n候选证据：" + pack(candidates) + "\n本图需逐一复核的 ID：" + pack(ids)
     checked = ask("证据复核", review_task, images, lambda d: review(d, ids))
+    for item in checked:
+        if item["id"] in trace_ids and item["direction"] != "neutral":
+            format_notes[item["id"]] = f"生成痕迹仅作辅助，已将 {item['direction']} 改为 neutral。"
+            item["direction"] = "neutral"
     by_id = {r["id"]: r for r in checked}
     kept = [{"id": e["id"], "region": e["region"], "location": e["location"], "finding": e["finding"],
              "alternative": e["alternative"], "direction": by_id[e["id"]]["direction"],
              "review_reason": by_id[e["id"]]["reason"]} for e in candidates if by_id[e["id"]]["status"] == "keep"]
     eligible = {e["id"]: e["direction"] for e in kept}
-    verdict = ask("来源裁决", VERDICT + "\n可引用证据：" + pack(kept), [views.overview],
+    task = VERDICT + (TRACE_VERDICT if trace_ids.intersection(eligible) else "")
+    verdict = ask("来源裁决", task + "\n可引用证据：" + pack(kept), [views.overview],
                   lambda d: decision(d, eligible))
     return report(verdict, checked)

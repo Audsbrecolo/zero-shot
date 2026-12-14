@@ -41,6 +41,16 @@ VERDICT = (
     "label 限 real/ai_generated/uncertain。"
 )
 
+TRACE_REVIEW = (
+    "\nT 开头的是原图局部残差的测量，direction 必须为 neutral。对照裁剪核实具体位置，"
+    "检查文字、坐标轴、网格、常规纹理和导出处理等解释。明显为规则制图元素时 drop，"
+    "无法区分时 unsure。频谱和自相关来自同一残差，只计一条线索。"
+)
+TRACE_VERDICT = (
+    "\nT 开头的测量只能辅助解释同一位置的独立证据，不能据此判断来源、重复计票或推断生成器。"
+    "只有这些测量时必须用 uncertain。"
+)
+
 DIRECT = (
     "单次直接判断这张科学图的来源。输出一个 JSON 对象，"
     '格式 {"label":"uncertain","explanation":"给出基于图像的一两句中文依据"}。'
