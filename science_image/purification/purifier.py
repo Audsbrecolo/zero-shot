@@ -1,0 +1,129 @@
+"""Blind readings, tool-grounded review and bounded feedback for paper evidence."""
+
+from collections import defaultdict
+from copy import deepcopy
+
+from ..evidence import batches, pack
+from . import evidence_graph, feedback_controller, reliability_tool
+from .alternative_tool import CHECKS, VERIFY
+from .evidence_schema import boxes_for, crop_sheet, verification
+from .verification_tool import blind_read, lookup, measure_role
+
+
+def purify(views, candidates, ask, review, rounds):
+    items = [dict(e, boxes_xyxy=boxes_for(e, views), original_size=views.image.size) for e in candidates]
+    history = {e["id"]: [] for e in items}
+    records, latest, edges, decisions = {}, {}, set(), {}
+    active, events, feedback = [], [], {}
+    pending = items
+    for turn in range(rounds + 1):
+        if not pending:
+            break
+        groups = defaultdict(list)
+        for e in pending:
+            groups[e["role"]].append(e)
+        reads = {}
+        for role, group in groups.items():
+            for i, part in enumerate(batches(group), 1):
+                stage = f"独立复查 {turn}.{role}.{i}"
+                reads.update(blind_read(views, part, role, ask, stage, turn, feedback))
+            records[role, turn] = measure_role(views, role, turn)
+
+        for i, part in enumerate(batches(pending), 1):
+            roles = list(dict.fromkeys(e["role"] for e in part))
+            facts = {k: v for role in roles for k, v in lookup(records, role, turn, part).items()}
+            evidence = [
+                dict({k: v for k, v in e.items() if k != "direction"}, blind=reads[e["id"]]) for e in part
+            ]
+            prompt = (
+                VERIFY
+                + "\n核对要点："
+                + pack({role: CHECKS[role] for role in roles})
+                + "\n工具记录（size 是该轮像素大小，按比例定位。不同轮次的对象编号可能不同。"
+                "reliable=false 只能提示复查）：" + pack(facts) + "\n待比对的观察与盲读：" + pack(evidence)
+            )
+            rows = ask(
+                f"自净化复核 {turn}.{i}",
+                prompt,
+                [views.overview, crop_sheet(part, views, turn)],
+                lambda data, p=part, f=facts: verification(data, p, f, review),
+                limit=4096,
+            )
+            by_id = {row["id"]: row for row in rows}
+            for item in part:
+                key = item["id"]
+                assessed = reliability_tool.assess(item, reads[key], by_id[key], history[key], facts)
+                history[key].append(
+                    dict(
+                        round=turn,
+                        reading=reads[key],
+                        review=by_id[key],
+                        feedback=feedback.get(key),
+                        assessment=assessed,
+                    )
+                )
+                latest[key] = assessed
+
+        # Resolve globally, including exact duplicates found in different batches.
+        evidence_graph.connect(items, history, edges)
+        decisions = deepcopy(latest)
+        active = evidence_graph.resolve(decisions, edges)
+        for e in pending:
+            key = e["id"]
+            event = history[key][-1]
+            event["after_graph"] = deepcopy(decisions[key])
+            if turn:
+                event["resolution_reward"] = int(decisions[key]["status"] != "unsure")
+        feedback = feedback_controller.plan(decisions)
+        events.append(
+            dict(
+                round=turn,
+                checked=list(reads),
+                pending=list(feedback),
+                conflicts=active,
+                decisions={k: v["status"] for k, v in decisions.items()},
+            )
+        )
+        pending = [e for e in items if e["id"] in feedback]
+
+    checked = []
+    for item in items:
+        key = item["id"]
+        decision = decisions[key]
+        last = history[key][-1]["review"]
+        reason = last["reason"]
+        if decision.get("duplicate_of"):
+            reason = f"与 {decision['duplicate_of']} 重复，合并。" + reason
+        elif decision["refuted"]:
+            reason = "复读与工具均否定了该观察。" + reason
+        elif last["alternative_status"] == "explains":
+            reason = "正常制图解释成立。" + reason
+        elif decision["status"] == "unsure":
+            reason = "存在未解决的疑点。" + reason
+        checked.append(
+            dict(
+                id=key,
+                status=decision["status"],
+                reason=reason,
+                direction=last["direction"] if decision["status"] == "keep" else "neutral",
+                source_ids=last["source_ids"],
+                reward=decision["reward"],
+                duplicate_of=decision.get("duplicate_of"),
+            )
+        )
+    log = dict(
+        settings=dict(
+            max_feedback_rounds=rounds,
+            threshold=reliability_tool.MIN_RELIABILITY,
+            duplicate_penalty=reliability_tool.DUPLICATE_PENALTY,
+            refutation_penalty=reliability_tool.REFUTATION_PENALTY,
+        ),
+        boxes_xyxy={e["id"]: e["boxes_xyxy"] for e in items},
+        measurements=list(records.values()),
+        history=history,
+        rounds=events,
+        relations=[dict(left=a, right=b, kind=kind) for a, b, kind in sorted(edges)],
+        unresolved_conflicts=active,
+        unresolved_ids=list(feedback),
+    )
+    return checked, log

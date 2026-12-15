@@ -32,6 +32,10 @@ def score(manifest, binary=False):
                 raise ValueError(f"第 {n} 行只有痕迹测量，没有来源预测，不能统计准确率。")
             config = {k: report[k] for k in ("model", "backend", "mode")}
             config["profile"] = report.get("profile", "microscopy")
+            if "purification" in report:
+                config["purification"] = report["purification"]["settings"]
+                config["role_tools"] = [role for role in ("encoding", "connections", "notation", "panels")
+                                        if role in report["image"]]
             if "generation_trace" in report["image"]:
                 config["trace_tools"] = True
                 ae = report["image"]["generation_trace"].get("aeroblade")

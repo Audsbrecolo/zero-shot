@@ -12,8 +12,17 @@ from urllib.request import Request, urlopen
 MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 
 
+class OutputLimitError(ValueError):
+    """Generation stopped at the token limit."""
+
+    def __init__(self):
+        super().__init__("回复达到长度上限，请精简每项并完整输出 JSON，取证时可用 has_more 分页。")
+
+
 class HttpModel:
     """连接已启动的视觉模型服务。图片用 PNG 传输，不引入额外 JPEG 压缩。"""
+
+    accepts_token_limit = True
 
     def __init__(self, model, base_url, timeout=600, encoding_lora=None, connections_lora=None, notation_lora=None, panels_lora=None):
         self.encoding_lora = encoding_lora
@@ -41,7 +50,7 @@ class HttpModel:
         self.timeout = timeout
         self.backend = "api"
 
-    def ask(self, system, prompt, images):
+    def ask(self, system, prompt, images, max_tokens=2048):
         parts = []
         for image in images:
             buffer = io.BytesIO()
@@ -49,7 +58,7 @@ class HttpModel:
             encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
             parts.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}})
         parts.append({"type": "text", "text": prompt})
-        body = {"model": self.model, "temperature": 0, "max_tokens": 1100,
+        body = {"model": self.model, "temperature": 0, "max_tokens": max_tokens,
                 "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": parts}]}
         headers = {"Content-Type": "application/json"}
@@ -68,6 +77,8 @@ class HttpModel:
             message = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("模型服务的回复缺少 choices[0].message.content。") from exc
+        if data["choices"][0].get("finish_reason") == "length":
+            raise OutputLimitError()
         if not isinstance(message, str):
             raise ValueError("模型服务未返回文本。")
         return message
@@ -75,6 +86,8 @@ class HttpModel:
 
 class LocalModel:
     """直接加载一份 Qwen3-VL 权重，所有角色依次复用。"""
+
+    accepts_token_limit = True
 
     def __init__(self, model, encoding_lora=None, connections_lora=None, notation_lora=None, panels_lora=None):
         try:
@@ -111,40 +124,45 @@ class LocalModel:
                 self.network.load_adapter(path, adapter_name=name, is_trainable=False)
             self.network.eval()
 
-    def _with_adapter(self, role, system, prompt, images):
+    def _with_adapter(self, role, system, prompt, images, max_tokens=2048):
         if not getattr(self, role + "_lora", None):
-            return self.ask(system, prompt, images)
+            return self.ask(system, prompt, images, max_tokens)
         if self.network.active_adapter != role:
             self.network.set_adapter(role)
             # PEFT set_adapter can re-enable gradients on the selected adapter.
             self.network.requires_grad_(False)
-        return self._generate(system, prompt, images)
+        return self._generate(system, prompt, images, max_tokens)
 
-    def ask_encoding(self, system, prompt, images):
-        return self._with_adapter("encoding", system, prompt, images)
+    def ask_encoding(self, system, prompt, images, max_tokens=2048):
+        return self._with_adapter("encoding", system, prompt, images, max_tokens)
 
-    def ask_connections(self, system, prompt, images):
-        return self._with_adapter("connections", system, prompt, images)
+    def ask_connections(self, system, prompt, images, max_tokens=2048):
+        return self._with_adapter("connections", system, prompt, images, max_tokens)
 
-    def ask_notation(self, system, prompt, images):
-        return self._with_adapter("notation", system, prompt, images)
+    def ask_notation(self, system, prompt, images, max_tokens=2048):
+        return self._with_adapter("notation", system, prompt, images, max_tokens)
 
-    def ask_panels(self, system, prompt, images):
-        return self._with_adapter("panels", system, prompt, images)
+    def ask_panels(self, system, prompt, images, max_tokens=2048):
+        return self._with_adapter("panels", system, prompt, images, max_tokens)
 
-    def ask(self, system, prompt, images):
+    def ask(self, system, prompt, images, max_tokens=2048):
         adapted = any(getattr(self, role + "_lora", None)
                       for role in ("encoding", "connections", "notation", "panels"))
         with self.network.disable_adapter() if adapted else nullcontext():
-            return self._generate(system, prompt, images)
+            return self._generate(system, prompt, images, max_tokens)
 
-    def _generate(self, system, prompt, images):
+    def _generate(self, system, prompt, images, max_tokens=2048):
         # 先套用模型自带的聊天模板，再把 PIL 像素交给视觉处理器。
         parts = [{"type": "image"} for _ in images] + [{"type": "text", "text": prompt}]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": parts}]
         text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = self.processor(text=[text], images=images, return_tensors="pt").to(self.network.device)
         with self.torch.inference_mode():
-            output = self.network.generate(**inputs, do_sample=False, max_new_tokens=1100)
+            output = self.network.generate(**inputs, do_sample=False, max_new_tokens=max_tokens)
         generated = output[:, inputs["input_ids"].shape[1]:]
+        if generated.shape[1] >= max_tokens:
+            eos = self.network.generation_config.eos_token_id
+            stop_ids = eos if isinstance(eos, (list, tuple)) else [eos]
+            if generated[0, -1].item() not in stop_ids:
+                raise OutputLimitError()
         return self.processor.batch_decode(generated, skip_special_tokens=True)[0]

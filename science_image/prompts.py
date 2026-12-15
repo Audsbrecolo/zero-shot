@@ -19,8 +19,11 @@ VERDICTS = ("real", "ai_generated", "uncertain")
 def expert_prompt(role, regions, task=None):
     return ((task or ROLES[role][1]) + " 第一张是全图。额外的图片是取自全图的裁剪，白色画布及英文标签是程序添加的。"
             + " 先陈述本角色在本图实际核对了什么；用一句中文写进 checked。图上有可定位的现象时，将每个可独立核对的现象分别写入 observations 数组，包括方向为 neutral 的观察。每条简短，不重复同一现象。仅当本角色的检查对象缺失或无法看清时才给空数组，并在 checked 说明原因。"
-            + ' 格式 {"checked":"在图中检查了什么及结果","observations":[{"region":"TL","location":"具体位置","finding":"可见事实",'
-              '"direction":"neutral","alternative":"其他合理解释"}]}。'
+            + " 由可见事实决定条数，不凑数。建议每页最多 6 条，仍有独立发现时设 has_more 为 true，否则为 false。"
+            + ' 以下两项仅示意格式，勿照抄内容或数量。{"checked":"核对内容与结果","observations":['
+              '{"region":"TL","location":"位置甲","finding":"可见事实甲","direction":"neutral","alternative":"解释甲"},'
+              '{"region":"BR","location":"位置乙","finding":"可见事实乙","direction":"neutral","alternative":"解释乙"}],'
+              '"has_more":false}。'
             + f"region 只能用 {', '.join(regions)}。ALL 为全图，TL/TR/BL/BR 分别为左上、右上、左下、右下。"
             + "direction 只能用 real、ai_generated、neutral。自然外观或找不到异常本身只支持 neutral。若特定成像机制留下多项相互印证的空间特征，可说明它们为何偏向 real。若是图表，具体核对图例、刻度、符号与数据映射的关系。")
 
@@ -30,13 +33,14 @@ REVIEW = (
     "图上能定位且描述吻合才 keep，明显错误或同一细节重复计数则 drop，模糊或无法核实则 unsure。"
     "独立判断该观察对来源的区分能力；即使 keep 也可以是 neutral。相机噪声、常规后处理、形态自然、"
     "未见异常、简单相似均可有多种来源。相似度仅用于挑出对照位置。"
-    '格式 {"reviews":[{"id":"E1","status":"keep","direction":"neutral","reason":"复核依据"}]}。'
+    '格式示意 {"reviews":[{"id":"E1","status":"keep","direction":"neutral","reason":"复核依据甲"},'
+    '{"id":"E2","status":"unsure","direction":"neutral","reason":"复核依据乙"}]}。以实际 ID 数量为准。'
     "status 限 keep/drop/unsure，direction 限 real/ai_generated/neutral。若候选为空，返回空数组。"
 )
 VERDICT = (
     "你是裁决角色。只引用已保留的证据 ID。结合其替代解释，区分观察是否成立与它能否指向来源。"
     "来源证据不足时用 uncertain；存在互相矛盾且无法消解的线索时也用 uncertain。"
-    "不要按角色票数决定。若判 real 或 ai_generated，至少引用一项方向一致的证据。"
+    "引用所有真正参与判断的独立证据，可引用多条，不能重复计票。若判 real 或 ai_generated，至少引用一项方向一致的证据。"
     '格式 {"label":"uncertain","evidence_ids":[],"explanation":"用一两句中文说明决定因素或证据缺口"}。'
     "label 限 real/ai_generated/uncertain。"
 )

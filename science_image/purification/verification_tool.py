@@ -1,0 +1,178 @@
+"""Read the original pixels independently. Re-run only enabled role tools at changed scales."""
+
+import math
+import subprocess
+from importlib import import_module
+
+from PIL import Image
+
+from ..evidence import pack
+from .alternative_tool import BLIND, CHECKS
+from .evidence_schema import crop_sheet, readings, relevance
+
+
+def blind_read(views, items, role, ask, stage, turn, feedback):
+    ids = [item["id"] for item in items]
+    # Even the location text can contain the previous claimed number.
+    tasks = [{"id": i, "task": feedback.get(i, {}).get("task", "按区域独立检查")} for i in ids]
+    prompt = BLIND + CHECKS[role] + "\n复查任务：" + pack(tasks)
+    images = [views.overview, crop_sheet(items, views, turn)]
+    return ask(stage, prompt, images, lambda obj: readings(obj, ids), adapter_role=role, limit=4096)
+
+
+def _select(row, keys):
+    return {k: row[k] for k in keys if k in row}
+
+
+def _records(role, data):
+    """Short, addressable measurement records. A planner hint is not a measurement."""
+    if role == "encoding":
+        for row in data.get("consistency", {}).get("checks", []):
+            yield "check", row, True
+        for side, axis in data.get("axis", {}).get("axes", {}).items():
+            if axis.get("ticks"):
+                yield (
+                    "axis",
+                    dict(
+                        side=side,
+                        **_select(axis, ("scale", "unit", "status", "error_px")),
+                        ticks=[[t["pixel"], t["value"]] for t in axis["ticks"][:6]],
+                    ),
+                    axis.get("status") == "ok",
+                )
+        for row in data.get("geometry", []):
+            yield "mark", _select(row, ("id", "kind", "box", "xy", "rgb")), True
+        for word in data.get("ocr", []):
+            yield "ocr", _select(word, ("box", "text", "confidence")), word.get("confidence", 0) >= 0.7
+    elif role == "connections":
+        for row in data.get("topology", {}).get("review", []):
+            yield "check", row, False
+        for row in data.get("paths", []):
+            points = row.get("polyline") or row.get("points", [])
+            path = _select(row, ("id", "style", "start", "end"))
+            if points:
+                xs, ys = zip(*points, strict=True)
+                path.update(
+                    ends=[points[0], points[-1]],
+                    frame=data.get("frame"),
+                    box=[min(xs), min(ys), max(xs) + 1, max(ys) + 1],
+                )
+            yield (
+                "path",
+                path,
+                all(row.get(k, {}).get("status") in ("matched", "junction") for k in ("start", "end")),
+            )
+        for row in data.get("nodes", []):
+            if row.get("source") != "hint":
+                yield "node", dict(_select(row, ("id", "box", "text")), frame=data.get("frame")), True
+    elif role == "notation":
+        for row in data.get("regions", []):
+            yield (
+                "text",
+                dict(
+                    _select(row, ("id", "box", "text", "status")),
+                    reads=[t["raw"] for t in row.get("readings", [])],
+                ),
+                row.get("status") == "agree",
+            )
+        for row in data.get("glyph", {}).get("comparisons", []):
+            yield "glyph", row, True
+    elif role == "panels":
+        for row in data.get("review", []):
+            yield "check", row, False
+        for row in data.get("matches", []):
+            yield "match", _select(row, ("pair", "status", "whole")), bool(row.get("whole"))
+        for row in data.get("layout", {}).get("panels", []):
+            yield (
+                "panel",
+                _select(row, ("id", "box", "row", "col", "source", "near_white_pct")),
+                row.get("source") != "hint",
+            )
+
+
+def measure_role(views, role, turn):
+    original = views.info.get(role, {})
+    size = views.image.size
+    info = {"round": turn, "role": role, "size": list(size), "warnings": [], "facts": {}}
+    if not original.get("tools"):
+        info["status"] = "not_applicable"
+        return info
+    data = original
+    if turn:
+        # Plans use 0..1000 coordinates. Change sampling without modifying the source.
+        scale = 0.9 if turn == 1 else 1.1
+        if scale > 1 and size[0] * size[1] * scale**2 > 40_000_000:
+            scale = 0.8
+        size = tuple(max(8, round(v * scale)) for v in size)
+        info["size"] = list(size)
+        tool = import_module(f"science_image.{role}")
+        image = views.image.resize(size, Image.Resampling.LANCZOS)
+        try:
+            data = tool.measure(image, original["plan"], original.get("ocr_engine", "tesseract"))
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ImportError) as exc:
+            info.update(status="unavailable", warnings=[type(exc).__name__])
+            return info
+    info["warnings"] = data.get("warnings", [])
+    for i, (name, value, reliable) in enumerate(_records(role, data), 1):
+        key = f"{role}.{turn}.{name}.{i}"
+        info["facts"][key] = dict(role=role, round=turn, size=list(size), value=value, reliable=reliable)
+    info["status"] = "measured" if info["facts"] else "no_readings"
+    return info
+
+
+def lookup(records, role, turn, items, limit=12):
+    """Share each round's budget across observations. Log even unshown records."""
+    out = {}
+    for k in dict.fromkeys((0, turn)):
+        facts = records[role, k]["facts"]
+        queues = []
+        for item in items:
+            if item["role"] != role:
+                continue
+            scores = [(relevance(item, fact), key) for key, fact in facts.items()]
+            scores.sort(key=lambda pair: -pair[0])
+            queues.append(iter(key for score, key in scores if score >= 0))
+        remaining = limit
+        while remaining and queues:
+            next_pass = []
+            for queue in queues:
+                key = next((key for key in queue if key not in out), None)
+                if key is not None:
+                    out[key] = facts[key]
+                    next_pass.append(queue)
+                    remaining -= 1
+                    if not remaining:
+                        break
+            queues = next_pass
+    return out
+
+
+def trace_checks(trace, reviewed):
+    """Check trace provenance without interpreting its magnitude as a label."""
+    result = {}
+    for item in trace["candidates"]:
+        key = item["id"]
+        if key == "T_AE":
+            ae = trace["aeroblade"]
+            errors = [r.get("error") for r in ae["models"]]
+            valid = bool(errors) and all(isinstance(x, (int, float)) and math.isfinite(x) for x in errors)
+            valid = valid and min(errors) == ae["min_error"]
+            source = "aeroblade.models"
+        else:
+            box = trace["details"][item["region"]]
+            index = next(
+                (
+                    i
+                    for i, p in enumerate(trace["patches"])
+                    if p["box"] == box and p.get("check") == "stable" and p.get("shifted")
+                ),
+                None,
+            )
+            valid = index is not None
+            source = f"patches[{index}]" if valid else None
+        row = reviewed[key]
+        row["direction"] = "neutral"
+        if not valid and row["status"] == "keep":
+            row.update(status="unsure", reason="未能核对该线索的测量记录。")
+        result[key] = dict(source=source, verified=valid, status=row["status"])
+    return result

@@ -1,10 +1,11 @@
-"""四次取证，一次复核，一次裁决。每一阶段都检查上一步的输出。"""
+"""多角色取证、逐条复核和来源裁决。支持可选的零样本证据自净化。"""
 
-import json
 import time
 from copy import copy
 
 from core.common import try_parse_json_strict
+from .evidence import batches, collect, pack, statistics
+from .model import OutputLimitError
 from .paper import PAPER_CONTEXT, PAPER_ROLES
 from .prompts import (AE_REVIEW, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
                       VERDICT, VERDICTS, expert_prompt)
@@ -32,6 +33,14 @@ def observation(data, regions):
     evidence = [{"region": field(e, "region", regions), "location": field(e, "location"),
              "finding": field(e, "finding"), "direction": field(e, "direction", DIRECTIONS),
              "alternative": field(e, "alternative")} for e in items]
+    for raw, entry in zip(items, evidence, strict=True):
+        box = raw.get("box1000")
+        if box is not None:
+            if not (isinstance(box, list) and len(box) == 4
+                    and all(type(v) is int and 0 <= v <= 1000 for v in box)
+                    and box[0] < box[2] and box[1] < box[3]):
+                raise ValueError("box1000 需为整图千分坐标 [左,上,右,下] 或 null。")
+            entry["box1000"] = box
     return checked, evidence
 
 
@@ -82,13 +91,17 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         encoding_tools=False, encoding_ocr="tesseract", pp_table=False,
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
-        panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None):
+        panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
+        purify=False, feedback_rounds=2):
     start = time.monotonic()
     attempts = {}
     candidates = []
     trace_ids = set()
     inspections = {}
     format_notes = {}
+    purification = None
+    if type(feedback_rounds) is not int or not 0 <= feedback_rounds <= 2:
+        raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
     trace_tools = trace_tools or aeroblade is not None
     system = BASE + (PAPER_CONTEXT if paper else "")
@@ -101,9 +114,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_notes = bool(notation_tools or notation_adapter or notation_ocr != "tesseract" or pp_formula)
     panels_adapter = getattr(model, "panels_lora", None)
     use_panels = bool(panels_tools or panels_adapter or panels_ocr != "tesseract")
-    if (use_tools or use_links or use_notes or use_panels or trace_tools) and (not paper or mode != "agents"):
-        raise ValueError("论文插图工具和专属 LoRA 仅用于 paper + agents。")
-    if trace_tools:
+    if (use_tools or use_links or use_notes or use_panels or trace_tools or purify) and (not paper or mode != "agents"):
+        raise ValueError("论文插图工具、自净化和专属 LoRA 仅用于 paper + agents。")
+    if trace_tools or purify:
         # A caller can reuse the same image for a paired run with the branch disabled.
         views = copy(views)
         views.boxes = views.boxes.copy()
@@ -111,9 +124,12 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         for key in ("encoding", "connections", "notation", "panels"):
             views.info.pop(key, None)
 
-    def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None):
+    def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
         progress(stage)
+        if limit is None:
+            limit = 1024 if stage.endswith("规划") else 2048
+        kwargs = {"max_tokens": limit} if getattr(model, "accepts_token_limit", False) is True else {}
         feedback = ""
         for attempt in (1, 2):
             attempts[stage] = attempt
@@ -126,12 +142,14 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 query = model.ask_notation
             if adapter_role == "panels" and panels_adapter:
                 query = model.ask_panels
-            answer = query(system, prompt + feedback, images)
             parsed = None
             try:
+                answer = query(system, prompt + feedback, images, **kwargs)
                 parsed = try_parse_json_strict(answer)
                 return validate(parsed)
             except ValueError as exc:
+                if isinstance(exc, OutputLimitError):
+                    format_notes[stage] = str(exc)
                 feedback = f"\n上一次格式检查失败：{exc} 请重新查看图片并完整返回上述格式。"
                 if attempt == 2:
                     if recover and parsed is not None:
@@ -154,11 +172,17 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 def read_choice(obj):
                     return {"label": field(obj, "label", ("real", "ai_generated")),
                             "explanation": field(obj, "explanation"), "basis": "forced_after_abstention"}
-                comparison = ask("实验二选一", BINARY + json.dumps(support, ensure_ascii=False), [views.overview], read_choice)
-        return {"schema_version": 2, "profile": views.profile, "binary_comparison": comparison, "model": model.model, "backend": model.backend, "mode": mode,
+                comparison = ask("实验二选一", BINARY + pack(support), [views.overview], read_choice)
+        result = {"schema_version": 2, "profile": views.profile, "binary_comparison": comparison, "model": model.model, "backend": model.backend, "mode": mode,
                 "image": views.info, "inspections": inspections, "format_notes": format_notes, "candidates": candidates,
                 "reviews": reviews, "verdict": verdict, "calls": sum(attempts.values()),
                 "attempts": attempts, "seconds": round(time.monotonic() - start, 2)}
+
+        if mode == "agents":
+            result["evidence_stats"] = statistics(inspections, candidates, reviews, verdict)
+        if purification is not None:
+            result["purification"] = purification
+        return result
 
     if mode == "direct":
         def read_direct(data):
@@ -218,7 +242,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 prompt = expert_prompt(role, regions, task) + panels.evidence_prompt(measurements)
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
-            prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + json.dumps(layout)
+            prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + pack(layout)
         if paper and role == "notation":
             if use_notes:
                 from . import notation
@@ -254,13 +278,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             }
             prompt += (
                 "\n原图测量，xy 为从左上角起算的像素坐标："
-                + json.dumps(summary, ensure_ascii=False)
+                + pack(summary)
             )
         if paper:
             prompt += " Z 表示从原图按位置取出的局部，编号只供定位。每条观察应指出能看清的具体对象。"
-        inspections[role], result = ask(
-            name, prompt, images, lambda d: observation(d, regions),
-            lambda d: recover_observations(d, regions), adapter_role=role if paper else None
+        if purify:
+            prompt += (" 每条可精确定位的观察另附 box1000，整图千分整数坐标 [左,上,右,下]。"
+                       "跨区域或不确定时填 null。工具未覆盖的部分仅按可见事实记录。")
+        inspections[role], result = collect(
+            ask, name, prompt, images, role if paper else None, regions, observation, recover_observations
         )
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
@@ -276,28 +302,48 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         candidates.extend(trace["candidates"])
         trace_ids.update(e["id"] for e in trace["candidates"])
 
-    def pack(items):
-        return json.dumps(items, ensure_ascii=False, separators=(",", ":"))
-
-    ids = [e["id"] for e in candidates]
-    # T_AE describes the overview already supplied to the reviewer.
-    crops = views.sheet([(e["id"], e["region"]) for e in candidates if e["id"] != "T_AE"])
-    images = [views.overview] + ([crops] if crops is not None else [])
-    review_task = REVIEW + (TRACE_REVIEW if trace_ids - {"T_AE"} else "")
-    if "T_AE" in trace_ids:
-        review_task += AE_REVIEW
-    review_task += "\n候选证据：" + pack(candidates) + "\n本图需逐一复核的 ID：" + pack(ids)
-    checked = ask("证据复核", review_task, images, lambda d: review(d, ids))
+    checked = []
+    regular = candidates
+    if purify:
+        from .purification import purify as purify_evidence, trace_checks
+        semantic = [e for e in candidates if e["id"] not in trace_ids]
+        checked, purification = purify_evidence(views, semantic, ask, review, feedback_rounds)
+        regular = [e for e in candidates if e["id"] in trace_ids]
+    groups = list(batches(regular))
+    if not purify and not groups:
+        groups = [[]]
+    for n, group in enumerate(groups, 1):
+        ids = [e["id"] for e in group]
+        # T_AE describes the overview already supplied to the reviewer.
+        crops = views.sheet([(e["id"], e["region"]) for e in group if e["id"] != "T_AE"])
+        images = [views.overview] + ([crops] if crops is not None else [])
+        review_task = REVIEW + (TRACE_REVIEW if set(ids) & (trace_ids - {"T_AE"}) else "")
+        if "T_AE" in ids:
+            review_task += AE_REVIEW
+        review_task += "\n候选证据：" + pack(group) + "\n本图需逐一复核的 ID：" + pack(ids)
+        stage = "证据复核" if n == 1 else f"证据复核 第{n}批"
+        checked.extend(ask(stage, review_task, images, lambda d, keys=ids: review(d, keys), limit=4096))
     for item in checked:
         if item["id"] in trace_ids and item["direction"] != "neutral":
             format_notes[item["id"]] = f"生成痕迹仅作辅助，已将 {item['direction']} 改为 neutral。"
             item["direction"] = "neutral"
     by_id = {r["id"]: r for r in checked}
+    if purify and trace_ids:
+        purification["trace_checks"] = trace_checks(views.info["generation_trace"], by_id)
     kept = [{"id": e["id"], "region": e["region"], "location": e["location"], "finding": e["finding"],
              "alternative": e["alternative"], "direction": by_id[e["id"]]["direction"],
              "review_reason": by_id[e["id"]]["reason"]} for e in candidates if by_id[e["id"]]["status"] == "keep"]
     eligible = {e["id"]: e["direction"] for e in kept}
     task = VERDICT + (TRACE_VERDICT if trace_ids.intersection(eligible) else "")
+    if purify:
+        links = [edge for edge in purification["relations"]
+                 if edge["left"] in eligible and edge["right"] in eligible]
+        task += "\n仅计独立观察，同源测量不重复计票。保留证据的关联：" + pack(links)
+        if purification["unresolved_conflicts"]:
+            task += "\n存在尚未消解的事实冲突，主裁决须弃判。"
     verdict = ask("来源裁决", task + "\n可引用证据：" + pack(kept), [views.overview],
                   lambda d: decision(d, eligible))
+    if purify and purification["unresolved_conflicts"]:
+        verdict = {"label": "uncertain", "evidence_ids": [],
+                   "explanation": "复查后仍有事实冲突，相关观察未作为来源依据。"}
     return report(verdict, checked)

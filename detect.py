@@ -12,6 +12,29 @@ from science_image.model import MODEL, HttpModel, LocalModel
 LABELS = {"real": "倾向真实来源", "ai_generated": "倾向 AI 生成", "uncertain": "证据不足"}
 
 
+def print_evidence(report, show_all):
+    stats = report.get("evidence_stats")
+    if stats:
+        roles = {"encoding": "数据与视觉编码", "connections": "流程与连接", "notation": "文字与符号",
+                 "panels": "面板与对应关系", "generation_trace": "生成痕迹"}
+        counts = "，".join(f"{roles.get(k, k)} {n}" for k, n in stats["by_role"].items())
+        print(f"候选 {stats['candidates']} 条（{counts}）")
+        print(f"保留 {stats['keep']}，存疑 {stats['unsure']}，剔除 {stats['drop']}"
+              f"（含合并重复 {stats['duplicates']}），裁决引用 {stats['cited']}。")
+    cited = set(report["verdict"]["evidence_ids"])
+    reviews = {r["id"]: r for r in report["reviews"]}
+    labels = {"keep": "保留", "unsure": "存疑", "drop": "剔除"}
+    for e in report["candidates"]:
+        key = e["id"]
+        if show_all:
+            row = reviews[key]
+            status = labels[row["status"]] + ("，已引用" if key in cited else "")
+            score = f" 评分 {row['reward']:.3f}" if "reward" in row else ""
+            print(f"  {key} [{status}]{score} · {e['location']} · {e['finding']} · {row['reason']}")
+        elif key in cited:
+            print(f"  {key} · {e['location']} · {e['finding']}")
+
+
 def save_report(report, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -49,6 +72,10 @@ def main():
     parser.add_argument("--panels-tools", action="store_true", help="启用面板定位、对应关系和局部匹配")
     parser.add_argument("--panels-lora", help="面板角色的本地 PEFT 目录或 API 别名，自动启用面板工具")
     parser.add_argument("--panels-ocr", choices=("tesseract", "paddle"), default="tesseract")
+    parser.add_argument("--purify", action="store_true", help="启用论文插图的零样本证据自净化")
+    parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2),
+                        help="自净化初次核验后最多追加的复查轮数，默认 2")
+    parser.add_argument("--show-evidence", action="store_true", help="显示全部候选及复核结论，包括未引用的观察")
     trace = parser.add_mutually_exclusive_group()
     trace.add_argument("--trace-tools", action="store_true", help="向论文插图复核流程加入中性的生成痕迹线索")
     trace.add_argument("--trace-only", action="store_true", help="仅测量生成痕迹，不加载多模态大模型、不判断来源")
@@ -73,6 +100,12 @@ def main():
         panel_tools = bool(args.panels_tools or args.panels_lora or args.panels_ocr == "paddle")
         agent_tools = enabled or links or notes or panel_tools
         use_ae = args.aeroblade or bool(args.aeroblade_ae)
+        if args.feedback_rounds is not None and not args.purify:
+            raise ValueError("--feedback-rounds 需要 --purify。")
+        if args.purify and (args.mode != "agents" or args.profile != "paper" or args.trace_only):
+            raise ValueError("--purify 仅用于 paper + agents，不能与 --trace-only 同用。")
+        if args.show_evidence and (args.trace_only or args.mode != "agents"):
+            raise ValueError("--show-evidence 需要多角色取证流程。")
         if not use_ae and (args.aeroblade_device or args.aeroblade_max_side is not None):
             raise ValueError("指定重建设备或尺寸时请启用 --aeroblade。")
         if args.trace_ocr and not args.trace_only:
@@ -132,15 +165,13 @@ def main():
                      pp_table=args.pp_chart2table, connections_tools=links, connections_ocr=args.connections_ocr,
                      notation_tools=notes, notation_ocr=args.notation_ocr, pp_formula=args.pp_formula,
                      panels_tools=panel_tools, panels_ocr=args.panels_ocr, trace_tools=args.trace_tools,
-                     aeroblade=aeroblade)
+                     aeroblade=aeroblade, purify=args.purify,
+                     feedback_rounds=2 if args.feedback_rounds is None else args.feedback_rounds)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]
         print(f"判断：{LABELS[verdict['label']]}\n依据：{verdict['explanation']}")
-        cited = set(verdict["evidence_ids"])
-        for e in report["candidates"]:
-            if e["id"] in cited:
-                print(f"  {e['id']} · {e['location']} · {e['finding']}")
+        print_evidence(report, args.show_evidence)
         if args.binary:
             choice = report["binary_comparison"]
             print(f"实验二选一：{LABELS[choice['label']]}。{choice['explanation']}")
