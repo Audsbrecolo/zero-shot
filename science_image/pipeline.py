@@ -7,7 +7,7 @@ from core.common import try_parse_json_strict
 from .evidence import batches, collect, pack, statistics
 from .model import OutputLimitError
 from .paper import PAPER_CONTEXT, PAPER_ROLES
-from .prompts import (AE_REVIEW, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
+from .prompts import (AE_REVIEW, AEGIS_CONTEXT, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
                       VERDICT, VERDICTS, expert_prompt)
 from .views import REGIONS, measure_text_edges, measure_whitespace
 
@@ -92,7 +92,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
-        purify=False, feedback_rounds=2):
+        purify=False, feedback_rounds=2, decision_options=None):
     start = time.monotonic()
     attempts = {}
     candidates = []
@@ -100,11 +100,22 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     inspections = {}
     format_notes = {}
     purification = None
+    decision_log = None
+    resolver = None
+    if decision_options is not None:
+        from .decision import DecisionOptions
+        from .decision.conflict_resolver import ConflictResolver
+        if not isinstance(decision_options, DecisionOptions):
+            raise ValueError("decision_options 需要 DecisionOptions 实例。")
+        resolver = ConflictResolver(decision_options)
+        purify = True
     if type(feedback_rounds) is not int or not 0 <= feedback_rounds <= 2:
         raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
     trace_tools = trace_tools or aeroblade is not None
     system = BASE + (PAPER_CONTEXT if paper else "")
+    if resolver and decision_options.scope == "aegis":
+        system = BASE + AEGIS_CONTEXT
 
     adapter = getattr(model, "encoding_lora", None)
     use_tools = bool(encoding_tools or adapter or pp_table or encoding_ocr != "tesseract")
@@ -164,9 +175,12 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         comparison = None
         if binary:
             if verdict["label"] != "uncertain":
-                comparison = {"label": verdict["label"], "explanation": verdict["explanation"], "basis": "primary"}
+                label = "ai_generated" if verdict["label"] == "partial_ai" else verdict["label"]
+                comparison = {"label": label, "explanation": verdict["explanation"], "basis": "primary"}
             else:
                 retained = {r["id"]: r for r in reviews if r["status"] == "keep" and r["id"] not in trace_ids}
+                if decision_log is not None:
+                    retained = {i: retained[i] for i in decision_log["eligible_ids"] if i in retained}
                 support = [{"finding": e["finding"], "review": retained[e["id"]]["reason"],
                             "alternative": e["alternative"]} for e in candidates if e["id"] in retained]
                 def read_choice(obj):
@@ -182,6 +196,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             result["evidence_stats"] = statistics(inspections, candidates, reviews, verdict)
         if purification is not None:
             result["purification"] = purification
+        if decision_log is not None:
+            result["decision"] = decision_log
         return result
 
     if mode == "direct":
@@ -307,7 +323,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     if purify:
         from .purification import purify as purify_evidence, trace_checks
         semantic = [e for e in candidates if e["id"] not in trace_ids]
-        checked, purification = purify_evidence(views, semantic, ask, review, feedback_rounds)
+        checked, purification = purify_evidence(views, semantic, ask, review, feedback_rounds, resolver=resolver)
         regular = [e for e in candidates if e["id"] in trace_ids]
     groups = list(batches(regular))
     if not purify and not groups:
@@ -330,6 +346,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     by_id = {r["id"]: r for r in checked}
     if purify and trace_ids:
         purification["trace_checks"] = trace_checks(views.info["generation_trace"], by_id)
+    if resolver:
+        from .decision.judge import adjudicate
+        verdict, decision_log = adjudicate(views, candidates, by_id, purification, ask, resolver)
+        return report(verdict, checked)
     kept = [{"id": e["id"], "region": e["region"], "location": e["location"], "finding": e["finding"],
              "alternative": e["alternative"], "direction": by_id[e["id"]]["direction"],
              "review_reason": by_id[e["id"]]["reason"]} for e in candidates if by_id[e["id"]]["status"] == "keep"]

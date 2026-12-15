@@ -10,13 +10,19 @@ from .evidence_schema import boxes_for, crop_sheet, verification
 from .verification_tool import blind_read, lookup, measure_role
 
 
-def purify(views, candidates, ask, review, rounds):
+def purify(views, candidates, ask, review, rounds, *, resolver=None):
     items = [dict(e, boxes_xyxy=boxes_for(e, views), original_size=views.image.size) for e in candidates]
     history = {e["id"]: [] for e in items}
     records, latest, edges, decisions = {}, {}, set(), {}
     active, events, feedback = [], [], {}
     pending = items
-    for turn in range(rounds + 1):
+    # Round 3 is reserved for one targeted read, even when ordinary feedback is disabled.
+    for turn in [*range(rounds + 1), *([3] if resolver else [])]:
+        if turn == 3:
+            if not active:
+                break
+            targets = resolver.route(views, items, decisions, edges, active, ask)
+            pending = [e for e in items if e["id"] in targets]
         if not pending:
             break
         groups = defaultdict(list)
@@ -25,7 +31,7 @@ def purify(views, candidates, ask, review, rounds):
         reads = {}
         for role, group in groups.items():
             for i, part in enumerate(batches(group), 1):
-                stage = f"独立复查 {turn}.{role}.{i}"
+                stage = f"裁决定向复查 {role}.{i}" if turn == 3 else f"独立复查 {turn}.{role}.{i}"
                 reads.update(blind_read(views, part, role, ask, stage, turn, feedback))
             records[role, turn] = measure_role(views, role, turn)
 
@@ -37,6 +43,7 @@ def purify(views, candidates, ask, review, rounds):
             ]
             prompt = (
                 VERIFY
+                + (" 同一事实仅归因不同请用 interpretation，只有互斥的事实才用 conflict。" if resolver else "")
                 + "\n核对要点："
                 + pack({role: CHECKS[role] for role in roles})
                 + "\n工具记录（size 是该轮像素大小，按比例定位。不同轮次的对象编号可能不同。"
@@ -46,7 +53,7 @@ def purify(views, candidates, ask, review, rounds):
                 f"自净化复核 {turn}.{i}",
                 prompt,
                 [views.overview, crop_sheet(part, views, turn)],
-                lambda data, p=part, f=facts: verification(data, p, f, review),
+                lambda data, p=part, f=facts: verification(data, p, f, review, enhanced=resolver is not None),
                 limit=4096,
             )
             by_id = {row["id"]: row for row in rows}
@@ -65,9 +72,12 @@ def purify(views, candidates, ask, review, rounds):
                 latest[key] = assessed
 
         # Resolve globally, including exact duplicates found in different batches.
-        evidence_graph.connect(items, history, edges)
+        evidence_graph.connect(items, history, edges, enhanced=resolver is not None)
         decisions = deepcopy(latest)
         active = evidence_graph.resolve(decisions, edges)
+        if resolver:
+            for key, decision in decisions.items():
+                decision["direction"] = history[key][-1]["review"]["direction"]
         for e in pending:
             key = e["id"]
             event = history[key][-1]

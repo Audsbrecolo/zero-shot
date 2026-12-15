@@ -156,7 +156,7 @@ class LocalModel:
         parts = [{"type": "image"} for _ in images] + [{"type": "text", "text": prompt}]
         messages = [{"role": "system", "content": system}, {"role": "user", "content": parts}]
         text = self.processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-        inputs = self.processor(text=[text], images=images, return_tensors="pt").to(self.network.device)
+        inputs = self.processor(text=[text], images=images or None, return_tensors="pt").to(self.network.device)
         with self.torch.inference_mode():
             output = self.network.generate(**inputs, do_sample=False, max_new_tokens=max_tokens)
         generated = output[:, inputs["input_ids"].shape[1]:]

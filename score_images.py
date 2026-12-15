@@ -5,9 +5,7 @@ import csv
 import hashlib
 import json
 from pathlib import Path
-
-from core.metrics import binary_metrics
-from science_image.prompts import VERDICTS
+from statistics import mean
 
 
 def score(manifest, binary=False):
@@ -19,7 +17,7 @@ def score(manifest, binary=False):
             raise ValueError("CSV 必须有 image,label,report,source 四列。")
         for n, row in enumerate(reader, 2):
             label = row["label"]
-            if label not in ("real", "ai_generated"):
+            if label not in ("real", "ai_generated", "partial_ai"):
                 raise ValueError(f"第 {n} 行来源标签无效。")
             digest = hashlib.sha256((manifest.parent / row["image"]).read_bytes()).hexdigest()
             if digest in seen:
@@ -34,43 +32,97 @@ def score(manifest, binary=False):
             config["profile"] = report.get("profile", "microscopy")
             if "purification" in report:
                 config["purification"] = report["purification"]["settings"]
-                config["role_tools"] = [role for role in ("encoding", "connections", "notation", "panels")
-                                        if role in report["image"]]
+                config["role_tools"] = [
+                    role
+                    for role in ("encoding", "connections", "notation", "panels")
+                    if role in report["image"]
+                ]
+            if "decision" in report:
+                config["decision"] = report["decision"]["settings"]
+                config["adapters"] = {
+                    role: report["image"][role].get("adapter") for role in config.get("role_tools", [])
+                }
             if "generation_trace" in report["image"]:
                 config["trace_tools"] = True
                 ae = report["image"]["generation_trace"].get("aeroblade")
                 if ae:
                     config["aeroblade"] = {
-                        "metric": ae["metric"], "max_side": ae["max_side"], "seed": ae["seed"],
-                        "models": [{k: v for k, v in model.items() if k not in ("padded_size", "error")}
-                                   for model in ae["models"]],
+                        "metric": ae["metric"],
+                        "max_side": ae["max_side"],
+                        "seed": ae["seed"],
+                        "models": [
+                            {k: v for k, v in model.items() if k not in ("padded_size", "error")}
+                            for model in ae["models"]
+                        ],
                     }
             if settings is not None and config != settings:
                 raise ValueError(f"第 {n} 行的模型、后端或运行模式不同，请分开统计。")
             settings = config
+            scope = config.get("decision", {}).get("scope", "binary")
+            if scope not in ("binary", "aegis"):
+                raise ValueError(f"第 {n} 行的裁决范围无效。")
+            labels = (
+                ("real", "ai_generated", "partial_ai")
+                if scope == "aegis" and not binary
+                else ("real", "ai_generated")
+            )
+            if label == "partial_ai" and binary:
+                label = "ai_generated"
+            if label not in labels:
+                raise ValueError(f"第 {n} 行含局部编辑标签，请使用 aegis 裁决或显式 --binary 合并。")
             result = report.get("binary_comparison" if binary else "verdict")
             if not isinstance(result, dict):
                 raise ValueError(f"第 {n} 行缺少所选模式的预测。")
             answer = result["label"]
-            if answer not in VERDICTS:
+            if answer not in (*labels, "uncertain"):
                 raise ValueError(f"第 {n} 行报告标签无效。")
-            pair = (label, answer)
+            checks = report.get("decision", {}).get("counterfactual") or {}
+            pair = (label, answer, report.get("calls"), checks)
             pairs.append(pair)
             groups.setdefault(row["source"].strip() or "unknown", []).append(pair)
     if not pairs:
         raise ValueError("清单没有样本。")
 
     def summarize(items):
-        # 复用原项目指标。其内部把正类命名为 fake，在输出中还原为 ai_generated。
-        to_old = {"ai_generated": "fake", "real": "real", "uncertain": None}
-        metrics = binary_metrics([(to_old[label], to_old[pred]) for label, pred in items])
-        abstained = metrics["invalid"]
-        return {"n": len(items), "uncertain": abstained, "coverage": 1 - abstained / len(items),
-                "accuracy_all": metrics["strict"]["accuracy"], "accuracy_decided": metrics["valid_only"]["accuracy"],
-                "ai_recall_all": metrics["strict"]["fake"]["recall"],
-                "real_recall_all": metrics["strict"]["real"]["recall"]}
+        # Strict metrics count abstentions as misses. Do not average over absent classes.
+        total = len(items)
+        correct = sum(y == pred for y, pred, _, _ in items)
+        abstained = sum(pred == "uncertain" for _, pred, _, _ in items)
+        decided = total - abstained
+        recalls, f1 = {}, {}
+        for name in labels:
+            tp = sum(y == name and pred == name for y, pred, _, _ in items)
+            support = sum(y == name for y, _, _, _ in items)
+            predicted = sum(pred == name for _, pred, _, _ in items)
+            recalls[name] = tp / support if support else None
+            f1[name] = 2 * tp / (support + predicted) if support + predicted else None
+        calls = [n for _, _, n, _ in items if n is not None]
+        diagnostics = {}
+        for check in ("comparable", "sufficient", "sensitive", "control_stable"):
+            values = [r[check] for _, _, _, r in items if isinstance(r.get(check), bool)]
+            if values:
+                diagnostics[check] = dict(n=len(values), rate=mean(values))
+        return dict(
+            n=total,
+            uncertain=abstained,
+            coverage=decided / total,
+            accuracy_all=correct / total,
+            accuracy_decided=correct / decided if decided else None,
+            ai_recall_all=recalls["ai_generated"],
+            real_recall_all=recalls["real"],
+            recall_by_class=recalls,
+            f1_by_class=f1,
+            balanced_accuracy=mean(recalls.values()) if None not in recalls.values() else None,
+            macro_f1=mean(f1.values()) if None not in recalls.values() else None,
+            average_calls=mean(calls) if len(calls) == total else None,
+            primary_counterfactual=diagnostics,
+        )
 
-    return {"settings": settings, "overall": summarize(pairs), "by_source": {k: summarize(v) for k, v in groups.items()}}
+    return {
+        "settings": settings,
+        "overall": summarize(pairs),
+        "by_source": {k: summarize(v) for k, v in groups.items()},
+    }
 
 
 if __name__ == "__main__":

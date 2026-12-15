@@ -100,7 +100,7 @@ def measure_role(views, role, turn):
     data = original
     if turn:
         # Plans use 0..1000 coordinates. Change sampling without modifying the source.
-        scale = 0.9 if turn == 1 else 1.1
+        scale = {1: 0.9, 2: 1.1, 3: 0.75}[turn]
         if scale > 1 and size[0] * size[1] * scale**2 > 40_000_000:
             scale = 0.8
         size = tuple(max(8, round(v * scale)) for v in size)

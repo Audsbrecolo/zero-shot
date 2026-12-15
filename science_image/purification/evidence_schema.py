@@ -19,7 +19,7 @@ def crop_sheet(items, views, turn):
     crops = []
     for item in items:
         for n, (a, b, c, d) in enumerate(boxes_for(item, views), 1):
-            margin = (0, 0.12, 0.28)[turn]
+            margin = (0, 0.12, 0.28, 0.42)[turn]
             dx, dy = math.ceil((c - a) * margin), math.ceil((d - b) * margin)
             rect = (
                 max(0, a - dx),
@@ -95,7 +95,7 @@ def relevant(item, fact):
     return relevance(item, fact) >= 0
 
 
-def verification(data, items, facts, review):
+def verification(data, items, facts, review, *, enhanced=False):
     ids = [e["id"] for e in items]
     by_id = {e["id"]: e for e in items}
     checked = review(data, ids)
@@ -118,8 +118,9 @@ def verification(data, items, facts, review):
         if (row["tool"] == "na") != (not refs):
             raise ValueError("评价工具支持度须给出实际 source_ids，不适用时用 na 和 []。")
         links = raw.get("relations", {})
+        kinds = ("duplicate", "support", "conflict", "dependency") + (("interpretation",) if enhanced else ())
         if not isinstance(links, dict) or any(
-            k not in ids or k == key or v not in ("duplicate", "support", "conflict", "dependency")
+            k not in ids or k == key or v not in kinds
             for k, v in links.items()
         ):
             raise ValueError("relations 只能关联本批其他 ID，使用规定的关系。")

@@ -7,9 +7,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from science_image.decision import add_arguments, from_args
 from science_image.model import MODEL, HttpModel, LocalModel
 
-LABELS = {"real": "倾向真实来源", "ai_generated": "倾向 AI 生成", "uncertain": "证据不足"}
+LABELS = {"real": "倾向真实来源", "ai_generated": "倾向 AI 生成", "partial_ai": "倾向局部 AI 编辑", "uncertain": "证据不足"}
 
 
 def print_evidence(report, show_all):
@@ -76,6 +77,7 @@ def main():
     parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2),
                         help="自净化初次核验后最多追加的复查轮数，默认 2")
     parser.add_argument("--show-evidence", action="store_true", help="显示全部候选及复核结论，包括未引用的观察")
+    add_arguments(parser)
     trace = parser.add_mutually_exclusive_group()
     trace.add_argument("--trace-tools", action="store_true", help="向论文插图复核流程加入中性的生成痕迹线索")
     trace.add_argument("--trace-only", action="store_true", help="仅测量生成痕迹，不加载多模态大模型、不判断来源")
@@ -92,6 +94,9 @@ def main():
         from science_image.pipeline import run
         from science_image.views import ImageViews
 
+        decision_options = from_args(args)
+        if decision_options is not None:
+            args.purify = True
         if args.out and args.out.resolve() == args.image.resolve():
             raise ValueError("报告和输入图片需要使用不同路径。")
         enabled = bool(args.encoding_tools or args.encoding_lora or args.pp_chart2table or args.encoding_ocr == "paddle")
@@ -166,12 +171,19 @@ def main():
                      notation_tools=notes, notation_ocr=args.notation_ocr, pp_formula=args.pp_formula,
                      panels_tools=panel_tools, panels_ocr=args.panels_ocr, trace_tools=args.trace_tools,
                      aeroblade=aeroblade, purify=args.purify,
-                     feedback_rounds=2 if args.feedback_rounds is None else args.feedback_rounds)
+                     feedback_rounds=2 if args.feedback_rounds is None else args.feedback_rounds,
+                     decision_options=decision_options)
         if args.out:
             save_report(report, args.out)
         verdict = report["verdict"]
         print(f"判断：{LABELS[verdict['label']]}\n依据：{verdict['explanation']}")
         print_evidence(report, args.show_evidence)
+        if "decision" in report:
+            audit = report["decision"]
+            print(f"增强裁决 · 来源支持分（非概率） {audit['fusion']['support']}")
+            if audit["reward"]:
+                reward = audit["reward"]
+                print(f"裁决检查通过比例 {reward['score']:.1%}，未通过项 {reward['failed']}")
         if args.binary:
             choice = report["binary_comparison"]
             print(f"实验二选一：{LABELS[choice['label']]}。{choice['explanation']}")

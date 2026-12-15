@@ -11,7 +11,7 @@ def _norm(s):
     return " ".join(unicodedata.normalize("NFC", s).split())
 
 
-def connect(items, history, edges):
+def connect(items, history, edges, *, enhanced=False):
     """Combine exact cross-batch matches with explicit within-batch links."""
     for first, second in combinations(items, 2):
         a, b = first["id"], second["id"]
@@ -26,7 +26,14 @@ def connect(items, history, edges):
             links.add("dependency")
         if same_fact:
             links.add("duplicate")
-        if "duplicate" in links and opposite:
+        if enhanced and ("interpretation" in links or ("duplicate" in links and opposite)):
+            # The fact is shared, the source attribution differs. Retain both readings for arbitration.
+            if same_fact:
+                links.discard("conflict")
+            links.discard("duplicate")
+            links.add("interpretation")
+            edges.discard((a, b, "duplicate"))
+        elif "duplicate" in links and opposite:
             links.add("conflict")
         for kind in links:
             edges.add((a, b, kind))
