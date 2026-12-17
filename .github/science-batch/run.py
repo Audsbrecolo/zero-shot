@@ -1,4 +1,4 @@
-"""Run a published, checksum-verified subset through the unmodified detector."""
+"""Run a published, checksum-verified subset with resumable per-image reports."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import argparse
@@ -39,11 +39,14 @@ def process(task):
     try:
         subprocess.run(['curl','-fsSL','--retry','3','--max-time','180','--output',str(image),url],check=True)
         assert hashlib.sha256(image.read_bytes()).hexdigest() == row['sha256'], 'input SHA-256 mismatch'
-        with logpath.open('w', encoding='utf-8') as log:
+        with logpath.open('a', encoding='utf-8') as log:
             rc = subprocess.run([sys.executable,'-u',str(HERE/'detect_cpu.py'),str(image),'--profile','paper','--mode','agents','--backend','api','--base-url',BASE_URL+'/v1','--decision','enhanced','--trace-tools','--encoding-tools','--connections-tools','--notation-tools','--panels-tools','--out',str(report)],stdout=log,stderr=subprocess.STDOUT,cwd=ROOT).returncode
         if rc == 0:
             parsed = json.loads(report.read_text())
-            assert parsed['image']['sha256'] == row['sha256'] and len(parsed['inspections']) == 4 and parsed['model']==MODEL
+            roles = {"encoding", "connections", "notation", "panels", "generation_trace"}
+            if (parsed["image"]["sha256"] != row["sha256"] or parsed["model"] != MODEL
+                    or not roles.issubset(parsed["inspections"])):
+                raise ValueError("Unexpected input, model or incomplete agent report")
             print('PRED',key,parsed['verdict']['label'],parsed['calls'],parsed['evidence_stats']['keep'],flush=True)
         else:
             print(key,'error',logpath.read_text()[-550:],flush=True)

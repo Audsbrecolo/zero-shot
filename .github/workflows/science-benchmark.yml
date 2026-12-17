@@ -4,6 +4,7 @@ on:
     branches: ['benchmark/paper125-d91d3827']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: enhanced-125-d91d3827
   cancel-in-progress: false
@@ -22,6 +23,34 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+      - name: Restore the most recent checkpoints for this shard
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="paper-125-$SHARD-attempt-"
+          last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired == false) | .name' | \
+            awk -v prefix="$prefix" -v current="$GITHUB_RUN_ATTEMPT" '
+              index($0, prefix) == 1 {
+                n = substr($0, length(prefix) + 1)
+                if (n ~ /^[0-9]+$/ && n+0 < current && n+0 > best) best = n+0
+              }
+              END { if (best) print best }')
+          if [[ -n "$last" ]]; then
+            gh run download "$GITHUB_RUN_ID" -n "$prefix$last" -D "$RUNNER_TEMP/resume"
+            mkdir -p batch-output
+            shopt -s nullglob
+            for dir in "$RUNNER_TEMP/resume/"*.json.checkpoints; do
+              cp -R "$dir" batch-output/
+            done
+            echo "Restored shard $SHARD from attempt $last"
+          else
+            echo "No earlier artifact available for this shard."
+          fi
       - name: Prepare detector runtime
         shell: bash
         run: |
@@ -44,6 +73,7 @@ jobs:
           download "$qbase/mmproj-F16.gguf" vision.gguf d406d03ebabefdef86a2c86bf0c1b65f9e046f7a81c218f25de4931b46a07fc4
           wait "$weights_pid"
       - name: Run enhanced detector
+        timeout-minutes: 330
         env:
           SHARD: ${{ matrix.shard }}
           OMP_THREAD_LIMIT: 1

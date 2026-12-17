@@ -14,6 +14,28 @@
 
 
 
+## 保存证据与断点续跑
+
+单图和文件夹检测默认保存断点。中断后重新执行同一条命令，程序会跳过已完成的角色和自净化轮次。下列两条命令分别适用于单图和文件夹。
+
+```bash
+python detect.py "real/experiment figure/2308.14409_fig4.png" --decision enhanced --out results/000.json
+python batch_detect.py real --decision enhanced --output-dir results/paper
+```
+
+第一条命令把最终报告写到 `results/000.json`，断点写到 `results/000.json.checkpoints/<指纹>/`。控制台会打印实际目录。不指定 `--out` 时使用 `results/checkpoints/<指纹>/`。批量报告保存在输出目录的 `reports/` 下，按图片相对路径分开保存。批量省略 `--output-dir` 时，同一输入目录与配置使用固定输出目录。
+
+| 文件 | 可以查看的内容 |
+|---|---|
+| `agent_encoding.json`、`agent_connections.json`、`agent_notation.json`、`agent_panels.json` | 每个角色完成即写入检查摘要、带全局 ID 的候选观察、定位框和已启用的工具测量。没有候选时也保存空列表 |
+| `generation_trace.json` | 启用痕迹测量时保存中性线索与测量结果 |
+| `purification_round_0.json` | 首轮核验。`rewards` 按证据 ID 列出处理冲突、合并重复项后的分数，`decisions` 给出状态、分项与扣分，`history` 记录本轮盲读、判断理由和引用 |
+| `purification_round_1.json`、`purification_round_2.json`、`purification_round_3.json` | 仅保存实际执行的轮次。1、2 为存疑项反馈，3 为增强裁决定向复查。`history` 中的 `resolution_reward` 表示该条是否脱离存疑状态 |
+| `calls/` | 逐次保存通过格式校验的回复。未完成的角色或轮次会重建输入，复用相同输入对应的成功回复，失败的请求重新执行 |
+| `decision.json`、`final.json` | 主裁决与可用的裁决奖励、完整报告备份。已完成的图片可直接恢复报告 |
+
+用 `--checkpoint-dir` 指定持久化位置。程序按图片 SHA-256、模型配置、运行参数和检测代码区分断点，逐文件校验内容并原子替换。不要让两个进程同时写同一断点目录。恢复时保持输入、配置与断点路径一致。如果同名模型的权重已更换，或要做独立重复实验，使用 `--fresh` 保留旧断点并从头开始。更换输出文件名也可以单独保存一组实验。未开启自净化或没有语义候选时不会产生轮次文件。历史运行只保留日志时无法补回候选内容。
+
 ## 一张图是怎样判的
 
 四个取证角色分别检查数据与视觉编码、流程与连接关系、文字与符号、面板与对应关系。它们各看全图和不同位置的放大图。四个角色共用一个模型。随后同一模型回看图片复核每条证据，裁决角色引用保留的证据给出结果。未启用额外工具或自净化且无需续页、分批和重试时，每图调用六次。

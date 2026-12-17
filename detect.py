@@ -1,12 +1,11 @@
 """命令行入口。例：python detect.py "real/experiment figure/2308.14409_fig4.png" --out results/chart.json"""
 
 import argparse
-import json
-import os
 import sys
-import tempfile
 from pathlib import Path
 
+from science_image import checkpoints
+from science_image.checkpoints import save_report
 from science_image.decision import add_arguments, from_args
 from science_image.model import MODEL, HttpModel, LocalModel
 
@@ -34,20 +33,6 @@ def print_evidence(report, show_all):
             print(f"  {key} [{status}]{score} · {e['location']} · {e['finding']} · {row['reason']}")
         elif key in cited:
             print(f"  {key} · {e['location']} · {e['finding']}")
-
-
-def save_report(report, path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
-            temporary = Path(f.name)
-            json.dump(report, f, ensure_ascii=False, indent=2)
-            f.write("\n")
-        os.replace(temporary, path)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def main():
@@ -89,6 +74,7 @@ def main():
     parser.add_argument("--aeroblade-max-side", type=int, help="重建图像长边上限，默认 512 像素")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
+    checkpoints.add_arguments(parser)
     args = parser.parse_args()
     try:
         from science_image.pipeline import run
@@ -128,6 +114,14 @@ def main():
         if panel_tools:
             from science_image import panels
         views = ImageViews(args.image, profile=args.profile)
+        checkpoint = None
+        if not args.trace_only:
+            checkpoint = checkpoints.for_image(views, args, args.out)
+            print(f"断点目录：{checkpoint.path}", file=sys.stderr, flush=True)
+            previous = checkpoint.completed()
+            if previous is not None:
+                print("恢复已完成的检测，跳过模型加载。", file=sys.stderr)
+                return show_report(previous, args)
         aeroblade = None
         if use_ae:
             from science_image.generation_trace.aeroblade_tool import AeroBlade
@@ -172,27 +166,31 @@ def main():
                      panels_tools=panel_tools, panels_ocr=args.panels_ocr, trace_tools=args.trace_tools,
                      aeroblade=aeroblade, purify=args.purify,
                      feedback_rounds=2 if args.feedback_rounds is None else args.feedback_rounds,
-                     decision_options=decision_options)
-        if args.out:
-            save_report(report, args.out)
-        verdict = report["verdict"]
-        print(f"判断：{LABELS[verdict['label']]}\n依据：{verdict['explanation']}")
-        print_evidence(report, args.show_evidence)
-        if "decision" in report:
-            audit = report["decision"]
-            print(f"增强裁决 · 来源支持分（非概率） {audit['fusion']['support']}")
-            if audit["reward"]:
-                reward = audit["reward"]
-                print(f"裁决检查通过比例 {reward['score']:.1%}，未通过项 {reward['failed']}")
-        if args.binary:
-            choice = report["binary_comparison"]
-            print(f"实验二选一：{LABELS[choice['label']]}。{choice['explanation']}")
-        if args.out:
-            print(f"完整报告：{args.out}")
-        return 0
+                     decision_options=decision_options, checkpoint=checkpoint)
+        return show_report(report, args)
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         print(f"检测失败：{exc}", file=sys.stderr)
         return 1
+
+
+def show_report(report, args):
+    if args.out:
+        save_report(report, args.out)
+    verdict = report["verdict"]
+    print(f"判断：{LABELS[verdict['label']]}\n依据：{verdict['explanation']}")
+    print_evidence(report, args.show_evidence)
+    if "decision" in report:
+        audit = report["decision"]
+        print(f"增强裁决 · 来源支持分（非概率） {audit['fusion']['support']}")
+        if audit["reward"]:
+            reward = audit["reward"]
+            print(f"裁决检查通过比例 {reward['score']:.1%}，未通过项 {reward['failed']}")
+    if args.binary:
+        choice = report["binary_comparison"]
+        print(f"实验二选一：{LABELS[choice['label']]}。{choice['explanation']}")
+    if args.out:
+        print(f"完整报告：{args.out}")
+    return 0
 
 
 if __name__ == "__main__":
