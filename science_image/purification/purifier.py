@@ -10,7 +10,7 @@ from .evidence_schema import boxes_for, crop_sheet, verification
 from .verification_tool import blind_read, lookup, measure_role
 
 
-def purify(views, candidates, ask, review, rounds, *, resolver=None):
+def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=None, progress=lambda message: None):
     items = [dict(e, boxes_xyxy=boxes_for(e, views), original_size=views.image.size) for e in candidates]
     history = {e["id"]: [] for e in items}
     records, latest, edges, decisions = {}, {}, set(), {}
@@ -18,6 +18,24 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None):
     pending = items
     # Round 3 is reserved for one targeted read, even when ordinary feedback is disabled.
     for turn in [*range(rounds + 1), *([3] if resolver else [])]:
+        name = f"purification_round_{turn}"
+        saved = checkpoint.restore(name) if checkpoint else None
+        if saved:
+            progress(f"恢复自净化第 {turn} 轮")
+            for key, entry in saved["history"].items():
+                history[key].append(entry)
+                latest[key] = entry["assessment"]
+            for record in saved["measurements"]:
+                records[record["role"], turn] = record
+            decisions = saved["decisions"]
+            edges = {tuple(edge) for edge in saved["edges"]}
+            events.append(saved["event"])
+            active = events[-1]["conflicts"]
+            feedback = saved["feedback"]
+            pending = [e for e in items if e["id"] in feedback]
+            if resolver:
+                resolver.cases = saved["cases"]
+            continue
         if turn == 3:
             if not active:
                 break
@@ -94,6 +112,16 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None):
                 decisions={k: v["status"] for k, v in decisions.items()},
             )
         )
+        if checkpoint:
+            # Save AFTER global conflict resolution and duplicate penalties, before the next model call.
+            checkpoint.commit(
+                name, round=turn, event=events[-1], decisions=decisions,
+                rewards={key: d["reward"] for key, d in decisions.items()},
+                history={e["id"]: history[e["id"]][-1] for e in pending},
+                edges=sorted(edges), feedback=feedback,
+                measurements=[records[role, turn] for role in groups],
+                cases=resolver.cases if resolver else [],
+            )
         pending = [e for e in items if e["id"] in feedback]
 
     checked = []

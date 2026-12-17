@@ -3,12 +3,12 @@ import argparse
 import csv
 import os
 import sys
-import tempfile
 from collections import Counter
-from datetime import datetime
 from pathlib import Path
 
-from detect import save_report
+from science_image import checkpoints
+from science_image.checkpoints import save_report
+from science_image.decision import DecisionOptions
 from science_image.model import MODEL, HttpModel, LocalModel
 from science_image.pipeline import run
 from science_image.views import ImageViews
@@ -45,7 +45,15 @@ def main():
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--profile", choices=("paper", "microscopy"), default="paper")
+    parser.add_argument("--output-dir", type=Path, help="固定的批量输出目录，重复运行自动续跑")
+    parser.add_argument("--purify", action="store_true")
+    parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2), default=2)
+    parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
+    checkpoints.add_arguments(parser)
     args = parser.parse_args()
+    enhanced = args.decision == "enhanced"
+    if (enhanced or args.purify) and args.profile != "paper":
+        parser.error("自净化和增强裁决仅用于 paper。")
     root = args.folder.resolve()
     output = PROJECT / "results"
     if not root.is_dir():
@@ -55,11 +63,11 @@ def main():
     if not images:
         return 1
 
-    print("正在准备模型……", flush=True)
-    model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
-    output.mkdir(exist_ok=True)
-    prefix = datetime.now().strftime("batch_%Y%m%d_%H%M%S_")
-    dest = Path(tempfile.mkdtemp(dir=output, prefix=prefix))
+    model = None
+    batch_id = checkpoints.digest([str(root), args.backend, args.model, args.base_url, args.profile,
+                                   enhanced, args.purify, args.feedback_rounds])[:16]
+    dest = args.output_dir.resolve() if args.output_dir else output / f"batch_{batch_id}"
+    dest.mkdir(parents=True, exist_ok=True)
     print(f"输出目录：{dest}", flush=True)
     counts = Counter()
     with (dest / "summary.csv").open("w", encoding="utf-8-sig", newline="") as file:
@@ -71,9 +79,18 @@ def main():
             print(f"[{index}/{len(images)}] {relative}", flush=True)
             try:
                 views = ImageViews(image, profile=args.profile)
-                report = run(views, model, progress=lambda stage: print("  " + stage, flush=True))
-                verdict = report["verdict"]
                 path = dest / "reports" / relative.parent / (relative.name + ".json")
+                checkpoint = checkpoints.for_image(views, args, path)
+                report = checkpoint.completed()
+                if report is None:
+                    if model is None:
+                        model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
+                    report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
+                                 checkpoint=checkpoint, purify=args.purify, feedback_rounds=args.feedback_rounds,
+                                 decision_options=DecisionOptions() if enhanced else None)
+                else:
+                    print("  已完成，跳过推理。", flush=True)
+                verdict = report["verdict"]
                 save_report(report, path)
                 edge = report["image"].get("text_edge_measurement", {})
                 row.update(label=verdict["label"], explanation=verdict["explanation"],

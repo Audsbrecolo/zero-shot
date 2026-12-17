@@ -92,13 +92,13 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
-        purify=False, feedback_rounds=2, decision_options=None):
+        purify=False, feedback_rounds=2, decision_options=None, checkpoint=None):
     start = time.monotonic()
-    attempts = {}
+    attempts = checkpoint.attempts if checkpoint else {}
     candidates = []
     trace_ids = set()
     inspections = {}
-    format_notes = {}
+    format_notes = checkpoint.notes if checkpoint else {}
     purification = None
     decision_log = None
     resolver = None
@@ -127,7 +127,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_panels = bool(panels_tools or panels_adapter or panels_ocr != "tesseract")
     if (use_tools or use_links or use_notes or use_panels or trace_tools or purify) and (not paper or mode != "agents"):
         raise ValueError("论文插图工具、自净化和专属 LoRA 仅用于 paper + agents。")
-    if trace_tools or purify:
+    if trace_tools or purify or checkpoint:
         # A caller can reuse the same image for a paired run with the branch disabled.
         views = copy(views)
         views.boxes = views.boxes.copy()
@@ -137,10 +137,19 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
-        progress(stage)
         if limit is None:
             limit = 1024 if stage.endswith("规划") else 2048
         kwargs = {"max_tokens": limit} if getattr(model, "accepts_token_limit", False) is True else {}
+        if checkpoint:
+            key = checkpoint.request_key(stage, prompt, images, adapter_role, limit)
+            cached = checkpoint.cached(key)
+            if cached:
+                progress("恢复已验证的回复 · " + stage)
+                attempts[stage] = cached["attempts"]
+                if cached["note"]:
+                    format_notes[stage] = cached["note"]
+                return cached["result"]
+        progress(stage)
         feedback = ""
         for attempt in (1, 2):
             attempts[stage] = attempt
@@ -157,21 +166,24 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             try:
                 answer = query(system, prompt + feedback, images, **kwargs)
                 parsed = try_parse_json_strict(answer)
-                return validate(parsed)
+                result = validate(parsed)
             except ValueError as exc:
                 if isinstance(exc, OutputLimitError):
                     format_notes[stage] = str(exc)
                 feedback = f"\n上一次格式检查失败：{exc} 请重新查看图片并完整返回上述格式。"
-                if attempt == 2:
-                    if recover and parsed is not None:
-                        recovered = recover(parsed)
-                        if recovered is not None:
-                            result, note = recovered
-                            format_notes[stage] = note
-                            return result
+                if attempt == 1:
+                    continue
+                recovered = recover(parsed) if recover and parsed is not None else None
+                if recovered is None:
                     raise ValueError(f"{stage} 连续两次回复不符合格式：{exc}") from exc
+                result, format_notes[stage] = recovered
+            if checkpoint:
+                checkpoint.accepted(key, stage, result)
+            return result
 
     def report(verdict, reviews):
+        if checkpoint:
+            checkpoint.commit("decision", verdict=verdict, reviews=reviews, decision=decision_log)
         comparison = None
         if binary:
             if verdict["label"] != "uncertain":
@@ -198,6 +210,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             result["purification"] = purification
         if decision_log is not None:
             result["decision"] = decision_log
+        if checkpoint:
+            checkpoint.complete(result)
         return result
 
     if mode == "direct":
@@ -210,6 +224,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     roles = PAPER_ROLES if paper else ROLES
     for role, (name, task, extra) in roles.items():
+        saved = checkpoint.restore("agent_" + role) if checkpoint else None
+        if saved:
+            inspections[role] = saved["checked"]
+            candidates.extend(saved["candidates"])
+            views.info.update(saved["measurements"])
+            views.boxes.update({k: [tuple(b) for b in boxes] for k, boxes in saved["boxes_xyxy"].items()})
+            progress("恢复取证 · " + name)
+            continue
+        start_id = len(candidates)
         regions = list(REGIONS)
         images = [views.overview]
         if paper:
@@ -307,10 +330,27 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
 
+        if checkpoint:
+            keys = [role]
+            if role == "notation":
+                keys.append("text_edge_measurement")
+            if role == "panels":
+                keys.append("whitespace")
+            checkpoint.commit("agent_" + role, role=role, checked=inspections[role],
+                              candidates=candidates[start_id:], boxes_xyxy=views.boxes,
+                              measurements={k: views.info[k] for k in keys if k in views.info})
+
     if trace_tools:
         from . import generation_trace
-        progress("生成痕迹测量")
-        trace = generation_trace.measure(views.image, views.info, aeroblade=aeroblade)
+        saved = checkpoint.restore("generation_trace") if checkpoint else None
+        if saved:
+            progress("恢复生成痕迹测量")
+            trace = saved["trace"]
+        else:
+            progress("生成痕迹测量")
+            trace = generation_trace.measure(views.image, views.info, aeroblade=aeroblade)
+            if checkpoint:
+                checkpoint.commit("generation_trace", trace=trace)
         views.info["generation_trace"] = trace
         inspections["generation_trace"] = {"status": trace["status"], **trace["summary"]}
         for key, box in trace["details"].items():
@@ -323,7 +363,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     if purify:
         from .purification import purify as purify_evidence, trace_checks
         semantic = [e for e in candidates if e["id"] not in trace_ids]
-        checked, purification = purify_evidence(views, semantic, ask, review, feedback_rounds, resolver=resolver)
+        checked, purification = purify_evidence(
+            views, semantic, ask, review, feedback_rounds, resolver=resolver, checkpoint=checkpoint, progress=progress
+        )
         regular = [e for e in candidates if e["id"] in trace_ids]
     groups = list(batches(regular))
     if not purify and not groups:
