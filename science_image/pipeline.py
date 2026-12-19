@@ -69,6 +69,25 @@ def recover_observations(data, regions):
     return None
 
 
+def measured_observation(data, regions):
+    checked, evidence = observation(data, regions)
+    if checked.strip() in {"核对范围", "已查内容", "检查范围"}:
+        raise ValueError("请报告实际核对的对象，不能复制占位词。")
+    return checked, evidence
+
+
+def recover_measured(data, regions):
+    # An invalid expert reply cannot erase independently extracted measurements.
+    # Network errors still propagate and the last valid checkpoint is retained.
+    if isinstance(data, dict) and isinstance(data.get("observations"), list):
+        try:
+            _, valid = observation(dict(data, checked="未完成"), regions)
+        except ValueError:
+            return recover_observations(data, regions)
+        return ("检查摘要无效，待复核", valid), "忽略无效摘要，保留独立候选。"
+    return None
+
+
 def review(data, ids):
     checked = []
     for row in rows(data, "reviews"):
@@ -116,6 +135,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     if type(feedback_rounds) is not int or not 0 <= feedback_rounds <= 2:
         raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
+    tool_first = policy == "tool_first"
+    if tool_first:
+        from . import probes
+        encoding_tools = connections_tools = notation_tools = panels_tools = trace_tools = True
     trace_tools = trace_tools or aeroblade is not None
     system = BASE + (PAPER_CONTEXT if paper else "")
     if resolver and decision_options.scope == "aegis":
@@ -233,8 +256,19 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     roles = PAPER_ROLES if paper else ROLES
     requested = dict(encoding=use_tools, connections=use_links, notation=use_notes, panels=use_panels)
-    if policy == "adaptive":
+    if tool_first:
+        saved = checkpoint.restore("pixel_probes") if checkpoint else None
+        if saved is None:
+            progress("主动测量分组柱、图例、节点、箭头、背景和重复字形")
+            saved = probes.preflight(views.image, notation_ocr, pp_formula)
+            if checkpoint:
+                checkpoint.commit("pixel_probes", **saved)
+        probe, edges_pre, notes_pre = saved["probes"], saved["text_edges"], saved["notation"]
+        views.info.update(probes=probe, text_edge_measurement=edges_pre)
+    if policy == "adaptive" or tool_first:
         route = ask("图类调度", inspection.ROUTE, [views.overview], inspection.route, limit=320)
+        if tool_first:
+            route = probes.route(route, probe)
         views.info["routing"] = route
         for role in roles:
             if role not in route["roles"]:
@@ -265,6 +299,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if use_encoding:
             from . import encoding
             plan = ask("图表取证规划", encoding.PLANNER, [views.overview], encoding.plan, adapter_role="encoding")
+            if tool_first:
+                plan = probes.require(plan, "ocr", "axis", "geometry", "color", "consistency")
             measurements = encoding.measure(views.image, plan, encoding_ocr, pp_table)
             measurements["adapter"] = adapter
             views.info["encoding"] = measurements
@@ -273,6 +309,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             from . import connections
             plan = ask("连接关系规划", connections.PLANNER, [views.overview],
                        connections.plan, adapter_role="connections")
+            if tool_first:
+                if plan["diagram"] == "other" and any(probes.facts(probe, role)):
+                    plan = dict(plan, diagram="schematic", roi=[0, 0, 1000, 1000])
+                if plan["diagram"] != "other":
+                    plan = probes.require(plan, "topology")
             links = connections.measure(views.image, plan, connections_ocr)
             links["adapter"] = connections_adapter
             views.info["connections"] = links
@@ -286,6 +327,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 from . import panels
                 plan = ask("面板与对应关系规划", panels.PLANNER, [views.overview],
                            panels.plan, adapter_role="panels")
+                if tool_first and plan["kind"] != "other":
+                    plan = probes.require(plan, "consistency")
                 measurements = panels.measure(views.image, plan, panels_ocr)
                 measurements["adapter"] = panels_adapter
                 views.info["panels"] = measurements
@@ -303,9 +346,14 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if paper and role == "notation":
             if use_notes:
                 from . import notation
-                plan = ask("文字与符号规划", notation.PLANNER, [views.overview],
-                           notation.plan, adapter_role="notation")
-                notes = notation.measure(views.image, plan, notation_ocr, pp_formula)
+                if tool_first and notes_pre["regions"]:
+                    notes = notes_pre
+                else:
+                    plan = ask("文字与符号规划", notation.PLANNER, [views.overview],
+                               notation.plan, adapter_role="notation")
+                    if tool_first and plan["boxes"]:
+                        plan = probes.require(plan, "glyph", "typography", "consistency")
+                    notes = notation.measure(views.image, plan, notation_ocr, pp_formula)
                 notes["adapter"] = notation_adapter
                 views.info["notation"] = notes
                 detail = []
@@ -317,7 +365,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 if detail:
                     images.append(views.sheet(detail))
                 prompt = make_prompt(role, regions, task) + notation.evidence_prompt(notes)
-            measured = measure_text_edges(views.image, include_words=True) if grounded else measure_text_edges(views.image)
+            measured = edges_pre if tool_first else (
+                measure_text_edges(views.image, include_words=True) if grounded else measure_text_edges(views.image)
+            )
             views.info["text_edge_measurement"] = measured
 
             edges = measured["edges"]
@@ -342,11 +392,19 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if purify and not grounded:
             prompt += (" 每条可精确定位的观察另附 box1000，整图千分整数坐标 [左,上,右,下]。"
                        "跨区域或不确定时填 null。工具未覆盖的部分仅按可见事实记录。")
+        seeds = list(inspection.measurement_leads(role, views.info.get(role, {}), views.image.size)) if grounded else []
+        if tool_first:
+            seeds.extend(probes.leads(probe, role))
+            prompt = prompt.replace('"checked":"核对范围"', '"checked":""')
+            prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
+                       "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
+                       + pack([e["finding"] for e in seeds]))
         inspections[role], result = collect(
-            ask, name, prompt, images, role if paper else None, regions, observation, recover_observations
+            ask, name, prompt, images, role if paper else None, regions,
+            measured_observation if tool_first else observation,
+            recover_measured if tool_first else recover_observations
         )
-        if grounded:
-            result = [*result, *inspection.measurement_leads(role, views.info.get(role, {}), views.image.size)]
+        result.extend(seeds)
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
 

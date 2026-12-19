@@ -14,6 +14,17 @@
 
 
 
+## 工具主动取证
+
+`--policy tool_first` 在首次请求模型之前保存图表、节点、箭头、背景、OCR 和同字形测量。模型不能通过返回空观察删除工具候选。依旧使用冻结的多模态模型，保留旧策略供同图对照。
+
+```bash
+python -m pip install -r requirements-encoding.txt -r requirements-connections.txt -r requirements-notation.txt -r requirements-panels.txt
+python detect.py figure.png --profile paper --mode agents --backend api --decision enhanced --policy tool_first --out results/figure.json
+```
+
+使用可用的视觉模型服务，并安装英文 Tesseract。命令自动启用对应工具。第一次断点 `pixel_probes.json` 中的 `leads` 是待核实的候选。每个专家、实际执行的自净化轮次和最终裁决沿用下表的断点格式。完整报告的 `image.probes` 保存测量结果，`candidates[].origin_fact` 指向复核记录。背景统计不会转成真假票。详见[适用范围和实验口径](docs/grounded-evidence.md)。
+
 ## 零样本复核策略
 
 单图与批量命令使用 `--decision enhanced` 时默认按图选择专家。用 `--policy grounded` 固定四个专家并启用新核验，用 `--policy legacy` 复现旧策略。基础模式和单独的 `--purify` 保持原有行为。下文的原始自净化计分适用于 legacy。

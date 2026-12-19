@@ -67,6 +67,13 @@ def evaluate(item, reading, raw, history, facts, positions):
     # OCR existence, a hint, an axis type or an entire panel cannot certify an anomaly.
     matched = [k for k in refs if facts[k]["reliable"] and relevance(item, facts[k]) > 0]
     supported = bool(matched) and len(matched) == len(refs) and review["tool"] == "supports"
+    origin = item.get("origin_fact") or ""
+    if ".probe." in origin:
+        # Different tools may overlap spatially. A nearby OCR result cannot confirm
+        # a count or endpoint. A probe alone is at most one weak source of support.
+        supported = supported and origin in matched
+        if not supported:
+            review["direction"] = "neutral"
     if review["tool"] == "supports" and not supported and "tool" not in issues:
         issues.append("tool")
     if conflict:
@@ -91,7 +98,7 @@ def evaluate(item, reading, raw, history, facts, positions):
     # may lower this cap. It cannot promote ordinary observations to source votes.
     # A single numerical inconsistency may be a plotting mistake. Only the
     # measured glyph comparison can qualify here, with a corroborating review.
-    strong = basis == "artifact" and any(
+    strong = ".probe." not in origin and basis == "artifact" and any(
         (".glyph." in k and facts[k]["value"].get("contour_changed"))
         for k in matched
     )

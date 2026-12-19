@@ -70,8 +70,12 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 for e, row in zip(part, evidence, strict=True):
                     row["candidate_ids"] = grounding.candidates_for(e, facts)
                     row["text_position"] = {k: v["status"] for k, v in positions[e["id"]].items()}
+            header = verification_prompt(grounded)
+            if "probes" in views.info:
+                header = header.replace('"id":"E1"', '"id":"' + part[0]["id"] + '"')
+                header += " 本批 ID 为 " + pack([e["id"] for e in part]) + "，各出现一次。"
             prompt = (
-                verification_prompt(grounded)
+                header
                 + (grounding.VERIFY_EXTRA if grounded else "")
                 + (" 同一事实仅归因不同请用 interpretation，只有互斥的事实才用 conflict。" if resolver else "")
                 + "\n核对要点："

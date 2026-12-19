@@ -22,6 +22,12 @@ def blind_read(views, items, role, ask, stage, turn, feedback, *, isolated=False
         prompt = ("只读取编号下方的原始局部，编号和白色画布由程序添加。"
                   "共享同一局部的多个 ID 分别回答。不推断框外内容或来源。"
                   + READ_FORMAT + CHECKS[role] + "\n复查任务：" + pack(tasks))
+        if "probes" in views.info:
+            prompt = prompt.replace(READ_FORMAT, (
+                "按任务列表中的真实 ID 各返回一行。只返回 JSON 对象，readings 数组每项含 id、"
+                "visible 布尔值和 reading 字符串。看不清时 visible=false 并说明原因。"
+                "同一个 ID 的多个局部合并为一行。"
+            ))
         images = [crop_sheet(items, views, 0, compact=True)]
     else:
         images = [views.overview, crop_sheet(items, views, turn)]
@@ -102,8 +108,24 @@ def measure_role(views, role, turn):
     original = views.info.get(role, {})
     size = views.image.size
     info = {"round": turn, "role": role, "size": list(size), "warnings": [], "facts": {}}
+    if "probes" in views.info and role in ("encoding", "connections"):
+        from .. import probes
+        sample = views.info["probes"]
+        if turn:
+            # Re-read the source independently. Never reuse rescaled coordinates as original pixels.
+            scale = (1, .9, .8, .75)[turn]
+            small = tuple(max(8, round(v * scale)) for v in size)
+            resized = views.image.resize(small, Image.Resampling.LANCZOS)
+            sample = probes.scan(resized)
+            if sample["free_tips"]:
+                from ..views import measure_text_edges
+                probes.mask_text(sample, measure_text_edges(resized, include_words=True).get("words", []))
+        for i, value in enumerate(probes.facts(sample, role), 1):
+            key = f"{role}.{turn}.probe.{i}"
+            info["facts"][key] = dict(role=role, round=turn, size=sample["size"],
+                                      value=value, reliable=True)
     if not original.get("tools"):
-        info["status"] = "not_applicable"
+        info["status"] = "measured" if info["facts"] else "not_applicable"
         return info
     data = original
     if turn:

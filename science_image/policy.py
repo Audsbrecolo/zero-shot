@@ -2,7 +2,7 @@
 
 from .paper import PAPER_ROLES
 
-POLICIES = ("legacy", "grounded", "adaptive")
+POLICIES = ("legacy", "grounded", "adaptive", "tool_first")
 ROUTE = (
     "仅识别这张图的组成，不猜来源。返回 JSON 对象，字段 kinds 是非空数组，可多选，"
     "chart 表示坐标图或图例，diagram 表示连线流程图，panels 表示多面板或配对，"
@@ -31,7 +31,7 @@ RULES = {
 
 def add_policy(parser):
     parser.add_argument("--policy", choices=POLICIES,
-                        help="配合 --decision enhanced。adaptive 按图调度，grounded 固定四角色，legacy 旧版对照")
+                        help="配合 --decision enhanced。tool_first 主动测量再复核，adaptive 按图调度，grounded 固定四角色，legacy 旧版对照")
 
 
 def resolve(args):
