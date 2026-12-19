@@ -1,0 +1,5 @@
+id,group,sha256,url
+001,real,75b055ef068266f79a95d09a61bef56c0ed4be5b96b98307b3dddfb697030390,https://raw.githubusercontent.com/Joyce-yoyo/SciFigDetect/24093d014b0e09f40c7904f28de3022c07ba17e6/SciFigDetectDataset/real/experiment%20figure/2407.17115_fig1.png
+017,real,cd459a80606e5b9b1828a8bb1ed5c46022a0bc2d1a787457ea7dc885763bfb6d,https://raw.githubusercontent.com/Joyce-yoyo/SciFigDetect/24093d014b0e09f40c7904f28de3022c07ba17e6/SciFigDetectDataset/real/overview/2410.03834_fig3.png
+061,gptv2,c42aea8a4c86950696f09be0104eba048f260cb5020404f043a382668f6c8f6e,https://raw.githubusercontent.com/Joyce-yoyo/SciFigDetect/24093d014b0e09f40c7904f28de3022c07ba17e6/SciFigDetectDataset/gpt/variant_2/experimental%20figure/2409.17550_fig2.png
+114,banana,5d6fdd33105620527cfec5bcb5d4765be437d5ea48b80c9757520dda3f3cf940,https://raw.githubusercontent.com/Joyce-yoyo/SciFigDetect/24093d014b0e09f40c7904f28de3022c07ba17e6/SciFigDetectDataset/banana/overview/2410.03834_fig3.png
