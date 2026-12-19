@@ -57,7 +57,7 @@ def rising_edges(row, low, high):
     return edges
 
 
-def measure_text_edges(image):
+def measure_text_edges(image, *, include_words=False):
     """在原始分辨率的 OCR 文字框内测量近竖直笔画的边缘。"""
     result = {"status": "ok", "threshold_px": 5.0, "edges": []}
 
@@ -98,6 +98,10 @@ def measure_text_edges(image):
         x, y, w, h = (
             int(word[k]) for k in ("left", "top", "width", "height")
         )
+        if include_words:
+            result.setdefault("words", []).append(dict(
+                text=word["text"][:120], box=[x, y, x+w, y+h], confidence=round(float(word["conf"])/100, 3)
+            ))
         if h < 10 or w < 4:
             continue
 

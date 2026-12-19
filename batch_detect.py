@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from science_image import checkpoints
+from science_image import checkpoints, policy
 from science_image.checkpoints import save_report
 from science_image.decision import DecisionOptions
 from science_image.model import MODEL, HttpModel, LocalModel
@@ -49,11 +49,19 @@ def main():
     parser.add_argument("--purify", action="store_true")
     parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2), default=2)
     parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
+    for role in ("encoding", "connections", "notation", "panels", "trace"):
+        parser.add_argument(f"--{role}-tools", action="store_true")
+    policy.add_policy(parser)
     checkpoints.add_arguments(parser)
     args = parser.parse_args()
+    try:
+        args.policy = policy.resolve(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     enhanced = args.decision == "enhanced"
-    if (enhanced or args.purify) and args.profile != "paper":
-        parser.error("自净化和增强裁决仅用于 paper。")
+    tools = {k: v for k, v in vars(args).items() if k.endswith("_tools")}
+    if (enhanced or args.purify or any(tools.values())) and args.profile != "paper":
+        parser.error("图表工具、自净化和增强裁决仅用于 paper。")
     root = args.folder.resolve()
     output = PROJECT / "results"
     if not root.is_dir():
@@ -65,7 +73,7 @@ def main():
 
     model = None
     batch_id = checkpoints.digest([str(root), args.backend, args.model, args.base_url, args.profile,
-                                   enhanced, args.purify, args.feedback_rounds])[:16]
+                                   enhanced, args.purify, args.feedback_rounds, args.policy, tools])[:16]
     dest = args.output_dir.resolve() if args.output_dir else output / f"batch_{batch_id}"
     dest.mkdir(parents=True, exist_ok=True)
     print(f"输出目录：{dest}", flush=True)
@@ -87,7 +95,7 @@ def main():
                         model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
                     report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
                                  checkpoint=checkpoint, purify=args.purify, feedback_rounds=args.feedback_rounds,
-                                 decision_options=DecisionOptions() if enhanced else None)
+                                 decision_options=DecisionOptions() if enhanced else None, policy=args.policy, **tools)
                 else:
                     print("  已完成，跳过推理。", flush=True)
                 verdict = report["verdict"]

@@ -6,6 +6,10 @@ from ..views import contact_sheet
 
 
 def boxes_for(item, views):
+    # comparison_boxes are program-generated from the measured glyph segments.
+    # observation() never accepts arbitrary pixel boxes from model responses.
+    if item.get("comparison_boxes"):
+        return [list(b) for b in item["comparison_boxes"]]
     if "box1000" not in item:
         return [list(b) for b in views.boxes[item["region"]]]
     a, b, c, d = item["box1000"]
@@ -15,8 +19,8 @@ def boxes_for(item, views):
     ]
 
 
-def crop_sheet(items, views, turn):
-    crops = []
+def crop_sheet(items, views, turn, *, compact=False):
+    crops, seen = [], {}
     for item in items:
         for n, (a, b, c, d) in enumerate(boxes_for(item, views), 1):
             margin = (0, 0.12, 0.28, 0.42)[turn]
@@ -27,9 +31,20 @@ def crop_sheet(items, views, turn):
                 min(views.image.width, c + dx),
                 min(views.image.height, d + dy),
             )
+            if compact and rect in seen:
+                index = seen[rect]
+                label, patch = crops[index]
+                crops[index] = (label + "," + item["id"], patch)
+                continue
+            if compact:
+                seen[rect] = len(crops)
             patch = views.image.crop(rect)
+            if compact and max(patch.size) < 112:
+                scale = min(8, 112 // max(patch.size))
+                patch = patch.resize((patch.width * scale, patch.height * scale), resample=0)
             patch.thumbnail((448, 448))
-            crops.append((f"{item['id']} / {n}", patch))
+            label = item["id"] if compact else f"{item['id']} / {n}"
+            crops.append((label, patch))
     return contact_sheet(crops, side=448)
 
 
@@ -115,6 +130,8 @@ def verification(data, items, facts, review, *, enhanced=False):
         ):
             raise ValueError(f"{key} 只能引用该角色本轮实际展示且位置相关的工具记录。")
         row["source_ids"] = list(dict.fromkeys(refs))
+        if raw.get("basis") in ("ordinary", "unknown", "artifact", "provenance"):
+            row["basis"] = raw["basis"]
         if (row["tool"] == "na") != (not refs):
             raise ValueError("评价工具支持度须给出实际 source_ids，不适用时用 na 和 []。")
         links = raw.get("relations", {})

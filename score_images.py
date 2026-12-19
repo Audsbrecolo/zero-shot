@@ -8,7 +8,37 @@ from pathlib import Path
 from statistics import mean
 
 
-def score(manifest, binary=False):
+def evidence_metrics(annotations, reports):
+    """Human annotations are joined after inference and pinned to a specific report."""
+    seen, samples = set(), []
+    with annotations.open(encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            key = (row["report_sha256"], row["id"])
+            verdict = row["annotation"]
+            if key in seen or key not in reports or verdict not in ("false", "context", "useful"):
+                raise ValueError("人工标注重复、报告或证据不匹配、或标签无效。")
+            seen.add(key)
+            samples.append((verdict, reports[key]))
+    if not samples:
+        raise ValueError("没有可统计的人工标注。")
+
+    def rate(rows, condition):
+        return sum(condition(v, s) for v, s in rows) / len(rows) if rows else None
+
+    false = [pair for pair in samples if pair[0] == "false"]
+    kept = [pair for pair in samples if pair[1] == "keep"]
+    useful = [pair for pair in samples if pair[0] == "useful"]
+    return dict(annotated=len(samples), candidates=len(reports), retained=len(kept),
+                false=len(false), useful=len(useful),
+                hallucination_before=rate(samples, lambda v, s: v == "false"),
+                hallucination_kept=rate(kept, lambda v, s: v == "false"),
+                false_drop_rate=rate(false, lambda v, s: s == "drop"),
+                false_quarantine_rate=rate(false, lambda v, s: s == "unsure"),
+                useful_retention=rate(useful, lambda v, s: s == "keep"))
+
+
+def score(manifest, binary=False, annotations=None):
+    reports = {}
     pairs, groups, seen = [], {}, set()
     settings = None
     with manifest.open(encoding="utf-8-sig", newline="") as f:
@@ -23,7 +53,12 @@ def score(manifest, binary=False):
             if digest in seen:
                 raise ValueError(f"第 {n} 行图片重复。")
             seen.add(digest)
-            report = json.loads((manifest.parent / row["report"]).read_text(encoding="utf-8"))
+            payload = (manifest.parent / row["report"]).read_bytes()
+            report = json.loads(payload)
+            if annotations is not None:
+                report_sha = hashlib.sha256(payload).hexdigest()
+                for item in report["reviews"]:
+                    reports[report_sha, item["id"]] = item["status"]
             if report["image"]["sha256"] != digest:
                 raise ValueError(f"第 {n} 行报告与图片的 SHA-256 不一致。")
             if report.get("mode") == "trace_only":
@@ -37,10 +72,14 @@ def score(manifest, binary=False):
                     for role in ("encoding", "connections", "notation", "panels")
                     if role in report["image"]
                 ]
+                # Adaptive routing changes executed roles per image, not the experimental setup.
+                requested = config["purification"].get("requested_tools")
+                if requested is not None:
+                    config["role_tools"] = [r for r, enabled in requested.items() if enabled]
             if "decision" in report:
                 config["decision"] = report["decision"]["settings"]
                 config["adapters"] = {
-                    role: report["image"][role].get("adapter") for role in config.get("role_tools", [])
+                    role: report["image"].get(role, {}).get("adapter") for role in config.get("role_tools", [])
                 }
             if "generation_trace" in report["image"]:
                 config["trace_tools"] = True
@@ -119,6 +158,7 @@ def score(manifest, binary=False):
         )
 
     return {
+        **({"evidence": evidence_metrics(annotations, reports)} if annotations is not None else {}),
         "settings": settings,
         "overall": summarize(pairs),
         "by_source": {k: summarize(v) for k, v in groups.items()},
@@ -129,8 +169,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--binary", action="store_true", help="统计实验二选一")
+    parser.add_argument("--annotations", type=Path, help="人工证据核验 CSV，仅在推理后使用")
     args = parser.parse_args()
     try:
-        print(json.dumps(score(args.manifest, binary=args.binary), ensure_ascii=False, indent=2))
+        print(json.dumps(score(args.manifest, binary=args.binary, annotations=args.annotations), ensure_ascii=False, indent=2))
     except (ValueError, KeyError, OSError, TypeError) as exc:
         parser.exit(1, f"统计失败：{exc}\n")

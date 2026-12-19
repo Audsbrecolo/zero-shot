@@ -6,6 +6,7 @@ from copy import copy
 from core.common import try_parse_json_strict
 from .evidence import batches, collect, pack, statistics
 from .model import OutputLimitError
+from . import policy as inspection
 from .paper import PAPER_CONTEXT, PAPER_ROLES
 from .prompts import (AE_REVIEW, AEGIS_CONTEXT, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
                       VERDICT, VERDICTS, expert_prompt)
@@ -34,6 +35,9 @@ def observation(data, regions):
              "finding": field(e, "finding"), "direction": field(e, "direction", DIRECTIONS),
              "alternative": field(e, "alternative")} for e in items]
     for raw, entry in zip(items, evidence, strict=True):
+        anchor = raw.get("anchor")
+        if isinstance(anchor, str) and 0 < len(anchor.strip()) <= 120:
+            entry["anchor"] = anchor.strip()
         box = raw.get("box1000")
         if box is not None:
             if not (isinstance(box, list) and len(box) == 4
@@ -92,7 +96,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
-        purify=False, feedback_rounds=2, decision_options=None, checkpoint=None):
+        purify=False, feedback_rounds=2, decision_options=None, checkpoint=None, policy="legacy"):
     start = time.monotonic()
     attempts = checkpoint.attempts if checkpoint else {}
     candidates = []
@@ -125,6 +129,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     use_notes = bool(notation_tools or notation_adapter or notation_ocr != "tesseract" or pp_formula)
     panels_adapter = getattr(model, "panels_lora", None)
     use_panels = bool(panels_tools or panels_adapter or panels_ocr != "tesseract")
+    grounded = policy != "legacy"
+    if policy not in inspection.POLICIES or (grounded and decision_options is None):
+        raise ValueError("新策略需要增强裁决。")
+    if grounded and any((adapter, connections_adapter, notation_adapter, panels_adapter)):
+        raise ValueError("零样本策略不使用外部角色适配器。")
     if (use_tools or use_links or use_notes or use_panels or trace_tools or purify) and (not paper or mode != "agents"):
         raise ValueError("论文插图工具、自净化和专属 LoRA 仅用于 paper + agents。")
     if trace_tools or purify or checkpoint:
@@ -223,6 +232,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         raise ValueError("mode 需为 agents 或 direct。")
 
     roles = PAPER_ROLES if paper else ROLES
+    requested = dict(encoding=use_tools, connections=use_links, notation=use_notes, panels=use_panels)
+    if policy == "adaptive":
+        route = ask("图类调度", inspection.ROUTE, [views.overview], inspection.route, limit=320)
+        views.info["routing"] = route
+        for role in roles:
+            if role not in route["roles"]:
+                inspections[role] = {"status": "skipped", "reason": route["reason"]}
+        roles = {role: roles[role] for role in route["roles"]}
+    make_prompt = inspection.prompt if grounded else expert_prompt
     for role, (name, task, extra) in roles.items():
         saved = checkpoint.restore("agent_" + role) if checkpoint else None
         if saved:
@@ -242,7 +260,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if additions:
             regions.extend(additions)
             images.append(views.sheet([(role, region) for region in additions]))
-        prompt = expert_prompt(role, regions, task)
+        prompt = make_prompt(role, regions, task)
         use_encoding = role == "encoding" and use_tools
         if use_encoding:
             from . import encoding
@@ -262,7 +280,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 views.boxes["CONNECT"] = [tuple(links["detail_xyxy"])]
                 regions.append("CONNECT")
                 images.append(views.sheet([("connections", "CONNECT")]))
-            prompt = expert_prompt(role, regions, task) + connections.evidence_prompt(links)
+            prompt = make_prompt(role, regions, task) + connections.evidence_prompt(links)
         if paper and role == "panels":
             if use_panels:
                 from . import panels
@@ -278,7 +296,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                     detail.append(("panels", key))
                 if detail:
                     images.append(views.sheet(detail))
-                prompt = expert_prompt(role, regions, task) + panels.evidence_prompt(measurements)
+                prompt = make_prompt(role, regions, task) + panels.evidence_prompt(measurements)
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
             prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + pack(layout)
@@ -298,8 +316,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                     detail.append(("notation", key))
                 if detail:
                     images.append(views.sheet(detail))
-                prompt = expert_prompt(role, regions, task) + notation.evidence_prompt(notes)
-            measured = measure_text_edges(views.image)
+                prompt = make_prompt(role, regions, task) + notation.evidence_prompt(notes)
+            measured = measure_text_edges(views.image, include_words=True) if grounded else measure_text_edges(views.image)
             views.info["text_edge_measurement"] = measured
 
             edges = measured["edges"]
@@ -321,12 +339,14 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             )
         if paper:
             prompt += " Z 表示从原图按位置取出的局部，编号只供定位。每条观察应指出能看清的具体对象。"
-        if purify:
+        if purify and not grounded:
             prompt += (" 每条可精确定位的观察另附 box1000，整图千分整数坐标 [左,上,右,下]。"
                        "跨区域或不确定时填 null。工具未覆盖的部分仅按可见事实记录。")
         inspections[role], result = collect(
             ask, name, prompt, images, role if paper else None, regions, observation, recover_observations
         )
+        if grounded:
+            result = [*result, *inspection.measurement_leads(role, views.info.get(role, {}), views.image.size)]
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})
 
@@ -364,8 +384,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         from .purification import purify as purify_evidence, trace_checks
         semantic = [e for e in candidates if e["id"] not in trace_ids]
         checked, purification = purify_evidence(
-            views, semantic, ask, review, feedback_rounds, resolver=resolver, checkpoint=checkpoint, progress=progress
+            views, semantic, ask, review, feedback_rounds, resolver=resolver, checkpoint=checkpoint,
+            progress=progress, grounded=grounded,
         )
+        if grounded:
+            purification["settings"].update(policy=policy, requested_tools=requested)
         regular = [e for e in candidates if e["id"] in trace_ids]
     groups = list(batches(regular))
     if not purify and not groups:

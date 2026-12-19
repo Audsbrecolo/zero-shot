@@ -188,6 +188,8 @@ class ResumeTest(unittest.TestCase):
             str(out),
             "--decision",
             "enhanced",
+            "--policy",
+            "legacy",  # fixed four-call baseline, adaptive routing has a separate resume test
         ]
         with (
             redirect_stderr(io.StringIO()),

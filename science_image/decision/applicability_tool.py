@@ -42,17 +42,21 @@ def assess(views, candidates, reviews, log, ask, options):
                 limitations="频谱、重复纹理与重建误差仅辅助核查，不能独立归因。",
             )
             continue
-        semantic.append(e)
         event = log["history"][key][-1]
         refs = card["source_ids"]
         measured = bool(refs) and all(facts[i]["reliable"] for i in refs)
         card.update(
             boxes_xyxy=log["boxes_xyxy"][key],
-            reliability=max(0.0, min(1.0, row["reward"])),
+            reliability=max(0.0, min(1.0, row.get("reliability", row["reward"]))),
             measurement_quality=("verified" if measured else "mixed" if refs else "visual_only"),
             alternative_status=event["review"]["alternative_status"],
             reading=event["reading"]["reading"],
         )
+        if row.get("discrimination") == 0:
+            card.update(applicability="limited", discrimination="none", scope="unknown",
+                        limitations="无独立来源依据，不再调用模型评估中性观察。")
+        else:
+            semantic.append(e)
     for n, part in enumerate(batches(semantic), 1):
         ids = [e["id"] for e in part]
 
@@ -83,6 +87,9 @@ def assess(views, candidates, reviews, log, ask, options):
         for key, assessment in assessments.items():
             card = cards[key]
             card.update(assessment)
+            # Apply a cap, not a second multiplication of the same factor.
+            if reviews[key].get("discrimination") == 0.5 and card["discrimination"] == "strong":
+                card["discrimination"] = "weak"
             if card["measurement_quality"] == "mixed" and card["applicability"] == "applicable":
                 card["applicability"] = "limited"
             if card["direction"] == "neutral" or card["alternative_status"] != "ruled_out":

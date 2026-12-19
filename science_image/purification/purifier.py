@@ -4,18 +4,19 @@ from collections import defaultdict
 from copy import deepcopy
 
 from ..evidence import batches, pack
-from . import evidence_graph, feedback_controller, reliability_tool
-from .alternative_tool import CHECKS, VERIFY
+from . import evidence_graph, feedback_controller, grounding, reliability_tool
+from .alternative_tool import CHECKS, verification_prompt
 from .evidence_schema import boxes_for, crop_sheet, verification
 from .verification_tool import blind_read, lookup, measure_role
 
 
-def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=None, progress=lambda message: None):
+def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=None, grounded=False, progress=lambda message: None):
     items = [dict(e, boxes_xyxy=boxes_for(e, views), original_size=views.image.size) for e in candidates]
     history = {e["id"]: [] for e in items}
     records, latest, edges, decisions = {}, {}, set(), {}
     active, events, feedback = [], [], {}
     pending = items
+    positions = {e["id"]: grounding.location_check(e, views.info) for e in items} if grounded else {}
     # Round 3 is reserved for one targeted read, even when ordinary feedback is disabled.
     for turn in [*range(rounds + 1), *([3] if resolver else [])]:
         name = f"purification_round_{turn}"
@@ -48,9 +49,15 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             groups[e["role"]].append(e)
         reads = {}
         for role, group in groups.items():
-            for i, part in enumerate(batches(group), 1):
+            parts = list(batches(group))
+            if grounded:
+                # Never show an overview alongside a blind local read.
+                full = [[0, 0, *views.image.size]]
+                parts = [part for whole in (False, True)
+                         for part in batches([e for e in group if (e["boxes_xyxy"] == full) == whole])]
+            for i, part in enumerate(parts, 1):
                 stage = f"裁决定向复查 {role}.{i}" if turn == 3 else f"独立复查 {turn}.{role}.{i}"
-                reads.update(blind_read(views, part, role, ask, stage, turn, feedback))
+                reads.update(blind_read(views, part, role, ask, stage, turn, feedback, isolated=grounded))
             records[role, turn] = measure_role(views, role, turn)
 
         for i, part in enumerate(batches(pending), 1):
@@ -59,8 +66,13 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             evidence = [
                 dict({k: v for k, v in e.items() if k != "direction"}, blind=reads[e["id"]]) for e in part
             ]
+            if grounded:
+                for e, row in zip(part, evidence, strict=True):
+                    row["candidate_ids"] = grounding.candidates_for(e, facts)
+                    row["text_position"] = {k: v["status"] for k, v in positions[e["id"]].items()}
             prompt = (
-                VERIFY
+                verification_prompt(grounded)
+                + (grounding.VERIFY_EXTRA if grounded else "")
                 + (" 同一事实仅归因不同请用 interpretation，只有互斥的事实才用 conflict。" if resolver else "")
                 + "\n核对要点："
                 + pack({role: CHECKS[role] for role in roles})
@@ -70,19 +82,26 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             rows = ask(
                 f"自净化复核 {turn}.{i}",
                 prompt,
-                [views.overview, crop_sheet(part, views, turn)],
+                [views.overview, crop_sheet(part, views, turn, compact=grounded)],
                 lambda data, p=part, f=facts: verification(data, p, f, review, enhanced=resolver is not None),
                 limit=4096,
             )
             by_id = {row["id"]: row for row in rows}
             for item in part:
                 key = item["id"]
-                assessed = reliability_tool.assess(item, reads[key], by_id[key], history[key], facts)
+                if grounded:
+                    effective, assessed = grounding.evaluate(
+                        item, reads[key], by_id[key], history[key], facts, positions[key]
+                    )
+                else:
+                    effective = by_id[key]
+                    assessed = reliability_tool.assess(item, reads[key], effective, history[key], facts)
                 history[key].append(
                     dict(
                         round=turn,
                         reading=reads[key],
-                        review=by_id[key],
+                        review=effective,
+                        **({"raw_review": by_id[key]} if grounded else {}),
                         feedback=feedback.get(key),
                         assessment=assessed,
                     )
@@ -93,6 +112,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         evidence_graph.connect(items, history, edges, enhanced=resolver is not None)
         decisions = deepcopy(latest)
         active = evidence_graph.resolve(decisions, edges)
+        if grounded:
+            grounding.finalize(decisions)
         if resolver:
             for key, decision in decisions.items():
                 decision["direction"] = history[key][-1]["review"]["direction"]
@@ -103,10 +124,18 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             if turn:
                 event["resolution_reward"] = int(decisions[key]["status"] != "unsure")
         feedback = feedback_controller.plan(decisions)
+        stopped = {}
+        if grounded:
+            for key in list(feedback):
+                why = grounding.stop_reason(history[key], decisions[key])
+                if why:
+                    stopped[key] = why
+                    del feedback[key]
         events.append(
             dict(
                 round=turn,
                 checked=list(reads),
+                **({"stopped": stopped} if grounded else {}),
                 pending=list(feedback),
                 conflicts=active,
                 decisions={k: v["status"] for k, v in decisions.items()},
@@ -130,7 +159,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         decision = decisions[key]
         last = history[key][-1]["review"]
         reason = last["reason"]
-        if decision.get("duplicate_of"):
+        if grounded and "location" in decision["issues"]:
+            reason = "OCR 只在目标范围外读到相关文字，不能确认框内存在。模型原判断为 " + reason
+        elif decision.get("duplicate_of"):
             reason = f"与 {decision['duplicate_of']} 重复，合并。" + reason
         elif decision["refuted"]:
             reason = "复读与工具均否定了该观察。" + reason
@@ -147,6 +178,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 source_ids=last["source_ids"],
                 reward=decision["reward"],
                 duplicate_of=decision.get("duplicate_of"),
+                **({k: decision[k] for k in ("reliability", "discrimination", "issues")} if grounded else {}),
             )
         )
     log = dict(
@@ -162,6 +194,6 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         rounds=events,
         relations=[dict(left=a, right=b, kind=kind) for a, b, kind in sorted(edges)],
         unresolved_conflicts=active,
-        unresolved_ids=list(feedback),
+        unresolved_ids=[k for k, d in decisions.items() if d["status"] == "unsure"],
     )
     return checked, log

@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from science_image import checkpoints
+from science_image import checkpoints, policy
 from science_image.checkpoints import save_report
 from science_image.decision import add_arguments, from_args
 from science_image.model import MODEL, HttpModel, LocalModel
@@ -74,8 +74,13 @@ def main():
     parser.add_argument("--aeroblade-max-side", type=int, help="重建图像长边上限，默认 512 像素")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000/v1", help="API 服务的 /v1 地址")
     parser.add_argument("--out", type=Path, help="保存完整 JSON 报告的路径")
+    policy.add_policy(parser)
     checkpoints.add_arguments(parser)
     args = parser.parse_args()
+    try:
+        args.policy = policy.resolve(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         from science_image.pipeline import run
         from science_image.views import ImageViews
@@ -166,7 +171,7 @@ def main():
                      panels_tools=panel_tools, panels_ocr=args.panels_ocr, trace_tools=args.trace_tools,
                      aeroblade=aeroblade, purify=args.purify,
                      feedback_rounds=2 if args.feedback_rounds is None else args.feedback_rounds,
-                     decision_options=decision_options, checkpoint=checkpoint)
+                     decision_options=decision_options, checkpoint=checkpoint, policy=args.policy)
         return show_report(report, args)
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         print(f"检测失败：{exc}", file=sys.stderr)

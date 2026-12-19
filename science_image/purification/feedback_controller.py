@@ -1,6 +1,8 @@
 """Blind re-inspection prompts exclude prior guesses, scores and source labels."""
 
 HINTS = {
+    "location": "只检查指定框内文字，逐字读出完整可见词，禁止从框外补全。",
+    "localize": "在指定区域找到具体对象，描述相对位置、边界和相邻参照。",
     "reading": "扩大上下文，核实局部对象、读数及其归属。看不清请明确标记。",
     "tool": "核对测量对象、相邻元素和边界，注意识别或定位误差。",
     "alternative": "主动检查正常制图方式，并给出支持或排除它的可见依据。",

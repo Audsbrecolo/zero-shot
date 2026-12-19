@@ -26,6 +26,9 @@ def components(log):
     seen = {}
     for i, events in log["history"].items():
         for event in events:
+            source = event.get("assessment", {}).get("origin_fact")
+            if source:
+                union(i, seen.setdefault(source, i))
             for source in event["review"]["source_ids"]:
                 union(i, seen.setdefault(source, i))
     groups = defaultdict(list)

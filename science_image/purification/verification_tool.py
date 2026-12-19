@@ -7,16 +7,24 @@ from importlib import import_module
 from PIL import Image
 
 from ..evidence import pack
-from .alternative_tool import BLIND, CHECKS
+from .alternative_tool import BLIND, CHECKS, READ_FORMAT
 from .evidence_schema import crop_sheet, readings, relevance
 
 
-def blind_read(views, items, role, ask, stage, turn, feedback):
+def blind_read(views, items, role, ask, stage, turn, feedback, *, isolated=False):
     ids = [item["id"] for item in items]
     # Even the location text can contain the previous claimed number.
     tasks = [{"id": i, "task": feedback.get(i, {}).get("task", "按区域独立检查")} for i in ids]
     prompt = BLIND + CHECKS[role] + "\n复查任务：" + pack(tasks)
-    images = [views.overview, crop_sheet(items, views, turn)]
+    if isolated:
+        # Keep the original bounds even on feedback. A larger margin could expose
+        # the very word that we need to verify is INSIDE the requested crop.
+        prompt = ("只读取编号下方的原始局部，编号和白色画布由程序添加。"
+                  "共享同一局部的多个 ID 分别回答。不推断框外内容或来源。"
+                  + READ_FORMAT + CHECKS[role] + "\n复查任务：" + pack(tasks))
+        images = [crop_sheet(items, views, 0, compact=True)]
+    else:
+        images = [views.overview, crop_sheet(items, views, turn)]
     return ask(stage, prompt, images, lambda obj: readings(obj, ids), adapter_role=role, limit=4096)
 
 
@@ -130,7 +138,7 @@ def lookup(records, role, turn, items, limit=12):
             if item["role"] != role:
                 continue
             scores = [(relevance(item, fact), key) for key, fact in facts.items()]
-            scores.sort(key=lambda pair: -pair[0])
+            scores.sort(key=lambda pair: (pair[1] != item.get("origin_fact"), -pair[0]))
             queues.append(iter(key for score, key in scores if score >= 0))
         remaining = limit
         while remaining and queues:
