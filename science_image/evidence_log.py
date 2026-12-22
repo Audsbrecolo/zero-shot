@@ -12,6 +12,15 @@ def records(report):
         record_type="render_summary",
         **{k: v for k, v in render.items() if k not in ("pairs", "windows")},
     )
+    for role,name in report["agent_names"].items():
+        yield dict(record_type="agent", role=role, agent=name, checked=report["inspections"][role],
+                   ids=[e["id"] for e in report["candidates"] if e["role"]==role])
+    for event in log["rounds"]:
+        yield dict(record_type="purification_round", **event)
+    yield dict(record_type="decision", verdict=report["verdict"], binary=report.get("binary_comparison"),
+               instruments=report["decision"].get("instruments"), fusion=report["decision"]["fusion"],
+               outcome=report["decision"]["outcome"], reward=report["decision"].get("reward"),
+               premise_checks=report["decision"].get("premise_checks"),format_notes=report["format_notes"])
     reviews = {r["id"]: r for r in report["reviews"]}
     cited = set(report["verdict"]["evidence_ids"])
     for candidate in report["candidates"]:

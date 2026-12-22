@@ -42,6 +42,11 @@ VERIFY = (
     "无法仅凭大小、为零或缺失推断来源。若提出来源倾向，需另有可见的局部机制与同图对照。"
     "对 real 也须排查生成或二次编辑等竞争解释。仅确认测量时 direction=neutral、alternative_status=na。"
     "底层频谱、颜色和重建误差只作辅助。"
+    " numeric 数值约束由程序计算，不得改写。differences 是各组柱数减去图例色块数，非零即不等。"
+    "all_pixels_equal=false 表明两框灰度不全等。复查分组、堆叠、局部字体或缩放等前提，"
+    "能排除替代解释时标 ruled_out 并说明具体依据，仍不确定则标 unresolved。"
+    "研究内容涉及 AI 和图像制作来源是不同问题。"
+
 )
 
 
@@ -196,7 +201,7 @@ def extra(views, role, images):
                         (scale * patch.width, scale * patch.height), resample=0
                     )
                 crops.append((f"{k} {n}", patch))
-        images.append(contact_sheet(crops, side=448))
+        images.append(contact_sheet(crops, side=448, labels=False))
     return (
         "\n工具读数及原图局部对照，null 为不可测，框为原图像素坐标。小框按最近邻放大显示，示例编号只用于对照，region 沿用上方选项。"
         + pack({"summary": summary, "facts": facts, "examples": details})

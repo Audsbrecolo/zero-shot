@@ -86,7 +86,9 @@ def main():
         columns = list(COLUMNS)
         if args.policy == "render_four":
             columns += ["repeat_score_x1000", "repeat_status", "comparable_regions", "edge_std",
-                        "edge_count", "candidates", "keep", "drop", "unsure", "cited", "evidence_file"]
+                        "edge_count", "candidates", "keep", "drop", "unsure", "cited", "evidence_file",
+                        "instrument_score", "instrument_groups", "primary_tool_votes", "decision_outcome",
+                        "format_degraded", "purification_rounds", "checkpoint_dir"]
         if args.binary:
             columns += ["binary_label", "binary_basis"]
         writer = csv.DictWriter(file, fieldnames=columns)
@@ -99,6 +101,8 @@ def main():
                 views = ImageViews(image, profile=args.profile)
                 path = dest / "reports" / relative.parent / (relative.name + ".json")
                 checkpoint = checkpoints.for_image(views, args, path)
+                if args.policy=="render_four":
+                    row["checkpoint_dir"] = os.path.relpath(checkpoint.path, dest)
                 report = checkpoint.completed()
                 if report is None:
                     if model is None:
@@ -113,6 +117,13 @@ def main():
                 if args.policy == "render_four":
                     from science_image.evidence_log import save_evidence
                     row["evidence_file"] = str(save_evidence(report, path).relative_to(dest))
+                    audit = report["decision"]
+                    panel = audit["instruments"]
+                    row.update(instrument_score=panel["score"],instrument_groups=len(panel["groups"]),
+                               primary_tool_votes=sum(bool(c.get("vote") and c.get("instrument_weight"))
+                                                      for c in audit["assessments"].values()),
+                               decision_outcome=audit["outcome"],format_degraded=int(report["format_degraded"]),
+                               purification_rounds=len(report["purification"]["rounds"]))
                     for src in (report["image"]["rendering"], report["evidence_stats"]):
                         row.update({k:src[k] for k in columns if k in src})
                 if args.binary:

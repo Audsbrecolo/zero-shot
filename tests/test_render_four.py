@@ -234,6 +234,48 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(ledger.read_bytes(), data)
             init.assert_called_once()
 
+    def test_empty_checked_recovery_preserves_seeds_and_checkpoint(self):
+        seq = plan()
+        seq[6:7] = [dict(checked="", observations=[])] * 2
+        m = Model(seq + [blind("E1", "E2")])
+        with self.assertRaisesRegex(AssertionError, "Unexpected call 对照"):
+            self.pipeline(m)
+        self.assertFalse(any('"checked":""' in text for text, _ in m.log))
+        saved = json.loads((self.checkpoint().path / "agent_notation.json").read_text(encoding="utf8"))
+        self.assertEqual(saved["checked"], "检查摘要无效，待复核")
+        self.assertTrue(saved["format_notes"])
+        self.assertEqual([c["origin_fact"] for c in saved["candidates"]],
+                         ["notation.0.render.repeat", "notation.0.render.edge"])
+        self.assertTrue(all(c["direction"] == "neutral" for c in saved["candidates"]))
+
+    def test_checked_recovery_and_pagination_guards(self):
+        from science_image.evidence import collect
+        from science_image.pipeline import measured_observation, recover_measured
+
+        def collect_page(data):
+            def ask(name, prompt, images, validate, salvage, **kw):
+                result = salvage(data)
+                if not result:
+                    raise ValueError("unrecoverable")
+                return result[0]
+            return collect(ask, "test", "", [], None, ["TL"], measured_observation, recover_measured)
+
+        fact = dict(region="TL", location="左上", finding="灰色点", direction="neutral", alternative="尘点")
+        for missing in ({}, {"checked": None}, {"checked": " "}, {"checked": []}, {"checked": "核对范围"}):
+            with self.subTest(missing=missing):
+                self.assertEqual(collect_page(dict(missing, observations=[fact])),
+                                 ("检查摘要无效，待复核", [fact]))
+                self.assertEqual(collect_page(dict(missing, observations=[{}, fact])),
+                                 ("检查摘要无效，待复核", [fact]))
+                self.assertEqual(collect_page(dict(missing, observations=[])),
+                                 ("检查摘要无效，待复核", []))
+        self.assertEqual(collect_page(dict(checked="看到灰色点", observations=[{}, fact])),
+                         ("看到灰色点", [fact]))
+        for bad in (dict(checked=""), dict(observations=[{}]), dict(observations=[], has_more=True),
+                    dict(observations=[fact], has_more="false"), dict(observations=[dict(fact, box1000=[1,1,1,1])])):
+            with self.assertRaises(ValueError):
+                collect_page(bad)
+
     def test_no_skipping_on_blank_and_no_lora(self):
         Image.new("RGB", (100, 100), "white").save(self.file)
         self.v = ImageViews(self.file, profile="paper")

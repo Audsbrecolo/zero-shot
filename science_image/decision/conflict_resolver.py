@@ -1,6 +1,7 @@
 """One decision-triggered return to the relevant roles. Neither guesses nor verdicts enter blind reads."""
 
 from ..evidence import batches, pack
+from ..recovery import InvalidReply
 from .decision_schema import field, indexed
 
 TRIAGE = (
@@ -50,12 +51,12 @@ class ConflictResolver:
                         result[key] = dict(impact=impact, independent_id=witness, reason=field(row, "reason"))
                     return result
 
-                findings = ask(
-                    f"裁决冲突分流 {n}",
-                    TRIAGE + pack(dict(conflicts=part, other_evidence=support)),
-                    [views.overview],
-                    validate,
-                )
+                try:
+                    findings = ask(f"裁决冲突分流 {n}", TRIAGE + pack(dict(conflicts=part, other_evidence=support)),
+                                   [views.overview], validate)
+                except InvalidReply:
+                    findings = {i:dict(impact="critical", independent_id=None,
+                                      reason="分流格式无效，按关键冲突复核。") for i in keys}
             for case in part:
                 result = findings[case["id"]]
                 witness = result["independent_id"]

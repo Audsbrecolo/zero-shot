@@ -78,6 +78,9 @@ def for_image(views, args, out):
         "show_evidence",
     }
     settings = {k: v for k, v in sorted(vars(args).items()) if k not in skip}
+    if getattr(args, "policy", None)=="render_four":
+        from .ocr_status import identity
+        settings["ocr_runtime"] = identity()
     root = args.checkpoint_dir or (
         out.with_name(out.name + ".checkpoints") if out else Path("results/checkpoints")
     )
@@ -146,6 +149,11 @@ class Checkpoints:
 
     def cached(self, key):
         return self._load(key, self.parent)[0]
+
+    def rejected(self, key, stage, attempt, reason, raw):
+        # Never feed rejected content back as a validated response or checkpoint parent.
+        name = f"rejected/{Path(key).name}-{attempt}-{time.time_ns()}"
+        self._save(name, self.parent, dict(stage=stage, attempt=attempt, reason=reason, raw=raw))
 
     def accepted(self, key, stage, result):
         self._save(

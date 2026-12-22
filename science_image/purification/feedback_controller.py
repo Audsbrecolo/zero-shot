@@ -1,6 +1,7 @@
 """Blind re-inspection prompts exclude prior guesses, scores and source labels."""
 
 HINTS = {
+    "numeric": "逐项复查数量、像素和图例的对应前提，不能推翻算术结果。",
     "location": "只检查指定框内文字，逐字读出完整可见词，禁止从框外补全。",
     "localize": "在指定区域找到具体对象，描述相对位置、边界和相邻参照。",
     "reading": "扩大上下文，核实局部对象、读数及其归属。看不清请明确标记。",

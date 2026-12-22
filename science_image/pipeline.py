@@ -6,6 +6,7 @@ from copy import copy
 from core.common import try_parse_json_strict
 from .evidence import batches, collect, pack, statistics
 from .model import OutputLimitError
+from .recovery import DEFAULTS, InvalidReply
 from . import policy as inspection
 from .paper import PAPER_CONTEXT, PAPER_ROLES
 from .prompts import (AE_REVIEW, AEGIS_CONTEXT, BASE, BINARY, DIRECT, DIRECTIONS, REVIEW, ROLES, TRACE_REVIEW, TRACE_VERDICT,
@@ -80,11 +81,24 @@ def recover_measured(data, regions):
     # An invalid expert reply cannot erase independently extracted measurements.
     # Network errors still propagate and the last valid checkpoint is retained.
     if isinstance(data, dict) and isinstance(data.get("observations"), list):
+        # Salvage only content which passed the existing item validator.
+        # The diagnostic marker is never an observation or a source vote.
         try:
-            _, valid = observation(dict(data, checked="未完成"), regions)
+            measured_observation(dict(data, observations=[]), regions)
         except ValueError:
-            return recover_observations(data, regions)
-        return ("检查摘要无效，待复核", valid), "忽略无效摘要，保留独立候选。"
+            marker = "检查摘要无效，待复核"
+            marked = dict(data, checked=marker)
+            note = "检查摘要无效，不能据此推断该角色已完成核查。"
+            try:
+                checked, valid = observation(marked, regions)
+            except ValueError:
+                partial = recover_observations(marked, regions)
+                if partial is None:
+                    return None
+                (checked, valid), skipped = partial
+                note += skipped
+            return (checked, valid), note
+        return recover_observations(data, regions)
     return None
 
 
@@ -170,8 +184,17 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
+        if four:
+            order = {str(i): im.info["crop_order"] for i, im in enumerate(images, 1) if "crop_order" in im.info}
+            if order:
+                prompt = prompt.replace("程序添加编号的局部图", "无标题的局部图").replace(
+                    "只读取编号下方的原始局部，编号和白色画布由程序添加。", "只读取原始局部，画布留白由程序添加。")
+                prompt += ("\n各图内的裁剪顺序，按每行最多两格，从左至右、从上至下。"
+                           "这些索引仅供对应，禁止作为图中文字或证据。" + pack(order))
         if limit is None:
             limit = 1024 if stage.endswith("规划") else 2048
+        if four and limit==2048:
+            limit=4096
         kwargs = {"max_tokens": limit} if getattr(model, "accepts_token_limit", False) is True else {}
         if checkpoint:
             key = checkpoint.request_key(stage, prompt, images, adapter_role, limit)
@@ -195,18 +218,40 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 query = model.ask_notation
             if adapter_role == "panels" and panels_adapter:
                 query = model.ask_panels
-            parsed = None
+            parsed = answer = None
             try:
                 answer = query(system, prompt + feedback, images, **kwargs)
                 parsed = try_parse_json_strict(answer)
                 result = validate(parsed)
             except ValueError as exc:
+                if four and answer is None and not isinstance(exc, OutputLimitError):
+                    raise
+                if four and checkpoint:
+                    checkpoint.rejected(key, stage, attempt, str(exc), getattr(exc, "partial", None) or answer)
                 if isinstance(exc, OutputLimitError):
                     format_notes[stage] = str(exc)
                 feedback = f"\n上一次格式检查失败：{exc} 请重新查看图片并完整返回上述格式。"
+                if four and isinstance(exc, OutputLimitError):
+                    feedback += "每项最多一句话。取证阶段每页最多两条观察，剩余用 has_more=true。"
+                    if kwargs:
+                        kwargs["max_tokens"] = min(8192, 2*limit)
                 if attempt == 1:
                     continue
-                recovered = recover(parsed) if recover and parsed is not None else None
+                try:
+                    recovered = recover(parsed) if recover and parsed is not None else None
+                except ValueError:
+                    if not four:
+                        raise
+                    recovered = None
+                if four and recovered is None:
+                    note = f"两次格式校验失败，缺失本项模型输出。{exc}"
+                    format_notes[stage] = note
+                    if stage in DEFAULTS:
+                        recovered = validate(DEFAULTS[stage]), note
+                    elif any(stage == spec[0] or stage.startswith(spec[0]+" 第") for spec in render_four.ROLES.values()):
+                        recovered = ("取证回复格式无效，本页缺失，保留已取得的观察和工具读数。", [], False), note
+                    else:
+                        raise InvalidReply(f"{stage} {note}") from exc
                 if recovered is None:
                     raise ValueError(f"{stage} 连续两次回复不符合格式：{exc}") from exc
                 result, format_notes[stage] = recovered
@@ -232,7 +277,17 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 def read_choice(obj):
                     return {"label": field(obj, "label", ("real", "ai_generated")),
                             "explanation": field(obj, "explanation"), "basis": "forced_after_abstention"}
-                comparison = ask("实验二选一", BINARY + pack(support), [views.overview], read_choice)
+                if four:
+                    panel = decision_log["instruments"]
+                    comparison = instruments.binary_choice(panel, decision_log["blocking"])
+                    context = [r for r in panel["records"] if r["reason"] not in ("excluded","contested","explained")]
+                    support = dict(verified=support, measurements=context,
+                                   limits="只比较可核查的事实。测量不等于来源。不要根据研究主题、排版规范或图中出现大模型推断来源。")
+                if comparison is None:
+                    comparison = ask("实验二选一", BINARY + pack(support), [views.overview], read_choice)
+                    if four:
+                        comparison.update(presented_ids=[r["id"] for r in context],
+                                          basis="context_after_abstention" if context else "forced_after_abstention")
         result = {"schema_version": 2, "profile": views.profile, "binary_comparison": comparison, "model": model.model, "backend": model.backend, "mode": mode,
                 "image": views.info, "inspections": inspections, "format_notes": format_notes, "candidates": candidates,
                 "reviews": reviews, "verdict": verdict, "calls": sum(attempts.values()),
@@ -245,6 +300,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if decision_log is not None:
             result["decision"] = decision_log
         if four:
+            result["format_degraded"] = bool(format_notes)
             result["policy"] = policy
             result["agent_names"] = {role: spec[0] for role, spec in roles.items()}
         if checkpoint:
@@ -262,7 +318,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     roles = PAPER_ROLES if paper else ROLES
     requested = dict(encoding=use_tools, connections=use_links, notation=use_notes, panels=use_panels)
     if four:
-        from . import rendering, render_four
+        from . import rendering, render_four, instruments
         roles = render_four.ROLES
         views.info["routing"] = dict(roles=list(roles), reason="固定执行四个取证角色")
         saved = checkpoint.restore("rendering") if checkpoint else None
@@ -432,16 +488,23 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             seeds.extend(extra_seeds)
         if tool_first:
             seeds.extend(probes.leads(probe, role, all_matches=four))
-            prompt = prompt.replace('"checked":"核对范围"', '"checked":""')
             # Only bound the discovery prompt. Every seed below gets an ID and verification.
+            if four:
+                prompt += " 每页最多两条，额外线索通过 has_more 分页，图例与分组数值由程序计算。"
             prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
                        "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
                        + pack([e["finding"] for e in (seeds[:12] if four else seeds)]))
         inspections[role], result = collect(
             ask, name, prompt, images, role if paper else None, regions,
             measured_observation if tool_first else observation,
-            recover_measured if tool_first else recover_observations
+            recover_measured if tool_first else recover_observations,
+            on_incomplete=(lambda note: format_notes.update({name: note})) if four else None,
         )
+        if four:
+            instruments.annotate(seeds, views.info)
+            for observation_row in result:
+                if instruments.CAPTION.search(observation_row["finding"]):
+                    observation_row["program_caption"] = True
         result.extend(seeds)
         for item in result:
             candidates.append({"id": f"E{len(candidates)+1}", "role": role, **item})

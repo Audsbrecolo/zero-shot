@@ -45,7 +45,7 @@ def crop_sheet(items, views, turn, *, compact=False):
             patch.thumbnail((448, 448))
             label = item["id"] if compact else f"{item['id']} / {n}"
             crops.append((label, patch))
-    return contact_sheet(crops, side=448)
+    return contact_sheet(crops, side=448, labels="rendering" not in views.info)
 
 
 def readings(data, ids):

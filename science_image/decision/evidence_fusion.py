@@ -76,7 +76,8 @@ def fuse(cards, log, options):
                 round(
                     c["reliability"]
                     * APPLICABILITY[c["applicability"]]
-                    * DISCRIMINATION[c["discrimination"]],
+                    * DISCRIMINATION[c["discrimination"]]
+                    * c.get("instrument_weight", 1.0),
                     4,
                 )
                 if options.evidence_fusion

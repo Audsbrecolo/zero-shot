@@ -15,7 +15,8 @@ MODEL = "Qwen/Qwen3-VL-8B-Instruct"
 class OutputLimitError(ValueError):
     """Generation stopped at the token limit."""
 
-    def __init__(self):
+    def __init__(self, partial=None):
+        self.partial = partial
         super().__init__("回复达到长度上限，请精简每项并完整输出 JSON，取证时可用 has_more 分页。")
 
 
@@ -78,7 +79,7 @@ class HttpModel:
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError("模型服务的回复缺少 choices[0].message.content。") from exc
         if data["choices"][0].get("finish_reason") == "length":
-            raise OutputLimitError()
+            raise OutputLimitError(message if isinstance(message, str) else None)
         if not isinstance(message, str):
             raise ValueError("模型服务未返回文本。")
         return message
@@ -164,5 +165,5 @@ class LocalModel:
             eos = self.network.generation_config.eos_token_id
             stop_ids = eos if isinstance(eos, (list, tuple)) else [eos]
             if generated[0, -1].item() not in stop_ids:
-                raise OutputLimitError()
+                raise OutputLimitError(self.processor.batch_decode(generated, skip_special_tokens=True)[0])
         return self.processor.batch_decode(generated, skip_special_tokens=True)[0]

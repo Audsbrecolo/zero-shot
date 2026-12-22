@@ -18,7 +18,7 @@ def batches(items):
         yield items[start : start + BATCH_SIZE]
 
 
-def collect(ask, name, prompt, images, role, regions, parse, recover):
+def collect(ask, name, prompt, images, role, regions, parse, recover, *, on_incomplete=None):
     summaries, evidence, previous = [], [], set()
 
     def key(e):
@@ -37,8 +37,8 @@ def collect(ask, name, prompt, images, role, regions, parse, recover):
     def salvage(data):
         result = recover(data, regions)
         if result:
-            (_, entries), note = result
-            return validate(dict(data, observations=entries)), note
+            (checked, entries), note = result
+            return validate(dict(data, checked=checked, observations=entries)), note
         return None
 
     for page in range(1, MAX_PAGES + 1):
@@ -59,6 +59,10 @@ def collect(ask, name, prompt, images, role, regions, parse, recover):
         previous.update(key(e) for e in entries)
         if not more:
             return " ".join(dict.fromkeys(summaries)), evidence
+    if on_incomplete is not None:
+        note = f"达到 {MAX_PAGES} 页上限，保留已验证观察，本角色覆盖不完整。"
+        on_incomplete(note)
+        return " ".join(dict.fromkeys(summaries)) + " " + note, evidence
     raise ValueError(f"{name} 连续 {MAX_PAGES} 页未结束，已停止以免生成不完整的裁决。")
 
 

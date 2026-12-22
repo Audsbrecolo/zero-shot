@@ -26,7 +26,7 @@ python detect.py "real/experiment figure/2407.17115_fig1.png" --backend local --
 python batch_detect.py "images" --backend local --decision enhanced --policy render_four --output-dir results/render_four
 ```
 
-[运行准备、测量口径、证据字段和断点恢复](docs/render-four.md) · [渲染检测](science_image/rendering.py) · [四个角色](science_image/render_four.py) · [证据导出](science_image/evidence_log.py)
+[A800 双卡重跑 125 张、工具参与裁决和逐轮奖励](docs/a800-render125.md) · [运行准备、测量口径、证据字段和断点恢复](docs/render-four.md) · [渲染检测](science_image/rendering.py) · [四个角色](science_image/render_four.py) · [证据导出](science_image/evidence_log.py)
 
 ## 工具主动取证
 

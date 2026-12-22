@@ -19,7 +19,7 @@ AUDIT = (
 )
 
 
-def assess(views, candidates, reviews, log, ask, options):
+def assess(views, candidates, reviews, log, ask, options, *, instruments_only=False):
     facts = {k: v for record in log["measurements"] for k, v in record["facts"].items()}
     kept = [e for e in candidates if reviews[e["id"]]["status"] == "keep"]
     cards = {}
@@ -52,7 +52,14 @@ def assess(views, candidates, reviews, log, ask, options):
             alternative_status=event["review"]["alternative_status"],
             reading=event["reading"]["reading"],
         )
-        if row.get("discrimination") == 0:
+        if "numeric" in e:
+            card["numeric"] = e["numeric"]
+        if row.get("instrument_vote") and options.scope=="binary":
+            # Never count a second VLM interpretation of the same instrument.
+            card.update(applicability="limited", discrimination="weak", scope="global",
+                        instrument_weight=abs(row["instrument_score"]),
+                        limitations="仅作弱依据。须有另一独立证据组，不能单项归因。")
+        elif row.get("discrimination") == 0 or instruments_only:
             card.update(applicability="limited", discrimination="none", scope="unknown",
                         limitations="无独立来源依据，不再调用模型评估中性观察。")
         else:

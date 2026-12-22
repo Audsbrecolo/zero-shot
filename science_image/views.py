@@ -146,7 +146,7 @@ def thumbnail(image, side):
     return copy
 
 
-def contact_sheet(items, side=320):
+def contact_sheet(items, side=320, *, labels=True):
     """给复核用的裁剪拼图加英文编号，标签区与像素区分开。"""
     patches = [(label, thumbnail(image, side)) for label, image in items]
     columns = min(2, len(patches))
@@ -157,8 +157,11 @@ def contact_sheet(items, side=320):
     pen = ImageDraw.Draw(sheet)
     for i, (label, patch) in enumerate(patches):
         x, y = sum(widths[:i % columns]), sum(heights[:i // columns])
-        pen.text((x + 4, y + 3), label, fill="black")
+        if labels:
+            pen.text((x + 4, y + 3), label, fill="black")
         sheet.paste(patch, (x, y + 24))
+    if not labels:
+        sheet.info["crop_order"] = [label for label, _ in patches]
     return sheet
 
 
@@ -251,4 +254,4 @@ class ImageViews:
         crops = [(f"{label} {region} {i+1}", self.image.crop(box))
                  for label, region in entries for i, box in enumerate(self.boxes[region])]
         size = 448 if self.profile == "paper" else 320
-        return contact_sheet(crops, side=size) if crops else None
+        return contact_sheet(crops, side=size, labels="rendering" not in self.info) if crops else None
