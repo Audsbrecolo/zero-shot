@@ -2,7 +2,7 @@
 
 from .paper import PAPER_ROLES
 
-POLICIES = ("legacy", "grounded", "adaptive", "tool_first")
+POLICIES = ("legacy", "grounded", "adaptive", "tool_first", "render_four")
 ROUTE = (
     "仅识别这张图的组成，不猜来源。返回 JSON 对象，字段 kinds 是非空数组，可多选，"
     "chart 表示坐标图或图例，diagram 表示连线流程图，panels 表示多面板或配对，"
@@ -22,6 +22,7 @@ RULES = {
         "在清晰邻字或重复字形对照下报告局部字符粘连、断笔、符号拓扑破坏。"
         "排查连字、上下标、数学字体、整片压缩、OCR 误读和裁剪拼图的程序标签。"
     ),
+    "generation_trace": "无法排除正常制图及后处理时写出限制，禁止仅凭噪点、留白或压缩推断来源。",
     "panels": (
         "用对应位置或同一结构作为参照，报告放大框错位、跨面板元素局部变形。"
         "排查伪彩、掩膜、不同处理阶段、常规拼版、留白及缩放。"
@@ -31,7 +32,7 @@ RULES = {
 
 def add_policy(parser):
     parser.add_argument("--policy", choices=POLICIES,
-                        help="配合 --decision enhanced。tool_first 主动测量再复核，adaptive 按图调度，grounded 固定四角色，legacy 旧版对照")
+                        help="配合 --decision enhanced。render_four 固定四角色并检测渲染一致性，tool_first 主动测量再复核，adaptive 按图调度，grounded 固定四角色，legacy 旧版对照")
 
 
 def resolve(args):
@@ -73,18 +74,18 @@ def prompt(role, regions, task):
     )
 
 
-def measurement_leads(role, data, size):
+def measurement_leads(role, data, size, *, all_matches=False):
     """Seed explicit, reproducible discrepancies, never a vote. Keep all raw checks in measurements."""
     w, h = size
     if role == "notation":
         first_id = len(data.get("regions", [])) + 1
-        # Use the three least similar changes for the expensive re-read.
+        # Older policies re-read up to three changes. render_four checks all returned changes.
         # All measured comparisons remain available in the agent checkpoint.
         remaining = 3
         for n, pair in enumerate(data.get("glyph", {}).get("comparisons", []), first_id):
             if not pair.get("contour_changed"):
                 continue
-            if not remaining:
+            if not all_matches and not remaining:
                 break
             remaining -= 1
             a, b = pair["first"]["box"], pair["second"]["box"]

@@ -5,12 +5,20 @@ import json
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 
 def save_report(report, path):
-    """Commit one complete JSON file or leave its previous contents intact."""
+    with atomic_text(path) as f:
+        json.dump(report, f, ensure_ascii=False, indent=2, allow_nan=False)
+        f.write("\n")
+
+
+@contextmanager
+def atomic_text(path):
+    """Commit one complete report or leave its previous contents intact."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -18,8 +26,7 @@ def save_report(report, path):
             mode="w", encoding="utf-8", dir=path.parent, delete=False
         ) as f:
             temporary = Path(f.name)
-            json.dump(report, f, ensure_ascii=False, indent=2, allow_nan=False)
-            f.write("\n")
+            yield f
             f.flush()
             os.fsync(f.fileno())
         os.replace(temporary, path)

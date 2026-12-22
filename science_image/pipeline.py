@@ -135,7 +135,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     if type(feedback_rounds) is not int or not 0 <= feedback_rounds <= 2:
         raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
-    tool_first = policy == "tool_first"
+    four = policy == "render_four"
+    tool_first = policy == "tool_first" or four
     if tool_first:
         from . import probes
         encoding_tools = connections_tools = notation_tools = panels_tools = trace_tools = True
@@ -164,7 +165,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         views = copy(views)
         views.boxes = views.boxes.copy()
         views.info = dict(views.info, boxes_xyxy=views.boxes)
-        for key in ("encoding", "connections", "notation", "panels"):
+        for key in ("encoding", "connections", "notation", "panels", "rendering", "generation_trace"):
             views.info.pop(key, None)
 
     def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None):
@@ -224,7 +225,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             else:
                 retained = {r["id"]: r for r in reviews if r["status"] == "keep" and r["id"] not in trace_ids}
                 if decision_log is not None:
-                    retained = {i: retained[i] for i in decision_log["eligible_ids"] if i in retained}
+                    retained = {i: retained[i] for i in decision_log["eligible_ids"] if i in retained
+                                and (not four or decision_log["assessments"][i].get("vote"))}
                 support = [{"finding": e["finding"], "review": retained[e["id"]]["reason"],
                             "alternative": e["alternative"]} for e in candidates if e["id"] in retained]
                 def read_choice(obj):
@@ -242,6 +244,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             result["purification"] = purification
         if decision_log is not None:
             result["decision"] = decision_log
+        if four:
+            result["policy"] = policy
+            result["agent_names"] = {role: spec[0] for role, spec in roles.items()}
         if checkpoint:
             checkpoint.complete(result)
         return result
@@ -256,16 +261,29 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     roles = PAPER_ROLES if paper else ROLES
     requested = dict(encoding=use_tools, connections=use_links, notation=use_notes, panels=use_panels)
+    if four:
+        from . import rendering, render_four
+        roles = render_four.ROLES
+        views.info["routing"] = dict(roles=list(roles), reason="固定执行四个取证角色")
+        saved = checkpoint.restore("rendering") if checkpoint else None
+        if saved:
+            progress("恢复原图渲染测量")
+            views.info["rendering"] = saved["data"]
+        else:
+            progress("原图重复图形、边缘波动及四种扰动对照")
+            views.info["rendering"] = rendering.measure(views.image)
+            if checkpoint:
+                checkpoint.commit("rendering", data=views.info["rendering"])
     if tool_first:
         saved = checkpoint.restore("pixel_probes") if checkpoint else None
         if saved is None:
             progress("主动测量分组柱、图例、节点、箭头、背景和重复字形")
-            saved = probes.preflight(views.image, notation_ocr, pp_formula)
+            saved = probes.preflight(views.image, notation_ocr, pp_formula, all_matches=four)
             if checkpoint:
                 checkpoint.commit("pixel_probes", **saved)
         probe, edges_pre, notes_pre = saved["probes"], saved["text_edges"], saved["notation"]
         views.info.update(probes=probe, text_edge_measurement=edges_pre)
-    if policy == "adaptive" or tool_first:
+    if policy in ("adaptive", "tool_first"):
         route = ask("图类调度", inspection.ROUTE, [views.overview], inspection.route, limit=320)
         if tool_first:
             route = probes.route(route, probe)
@@ -276,6 +294,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         roles = {role: roles[role] for role in route["roles"]}
     make_prompt = inspection.prompt if grounded else expert_prompt
     for role, (name, task, extra) in roles.items():
+        if four and role == "generation_trace":
+            saved = checkpoint.restore("generation_trace") if checkpoint else None
+            if saved:
+                views.info[role] = saved["trace"]
+            else:
+                progress("局部噪声、频域、平坦区颜色和移位复测")
+                views.info[role] = render_four.measure_trace(views.image, views.info, aeroblade)
+                if checkpoint:
+                    checkpoint.commit("generation_trace", trace=views.info[role])
         saved = checkpoint.restore("agent_" + role) if checkpoint else None
         if saved:
             inspections[role] = saved["checked"]
@@ -304,7 +331,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             measurements = encoding.measure(views.image, plan, encoding_ocr, pp_table)
             measurements["adapter"] = adapter
             views.info["encoding"] = measurements
-            prompt += encoding.evidence_prompt(measurements)
+            if not four:
+                prompt += encoding.evidence_prompt(measurements)
         if role == "connections" and use_links:
             from . import connections
             plan = ask("连接关系规划", connections.PLANNER, [views.overview],
@@ -322,7 +350,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 regions.append("CONNECT")
                 images.append(views.sheet([("connections", "CONNECT")]))
             prompt = make_prompt(role, regions, task) + connections.evidence_prompt(links)
-        if paper and role == "panels":
+        if paper and (role == "panels" or (four and role == "encoding")):
             if use_panels:
                 from . import panels
                 plan = ask("面板与对应关系规划", panels.PLANNER, [views.overview],
@@ -339,7 +367,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                     detail.append(("panels", key))
                 if detail:
                     images.append(views.sheet(detail))
-                prompt = make_prompt(role, regions, task) + panels.evidence_prompt(measurements)
+                prompt = make_prompt(role, regions, task)
+                if four:
+                    prompt += encoding.evidence_prompt(views.info["encoding"])
+                prompt += panels.evidence_prompt(measurements)
             layout = measure_whitespace(views.image)
             views.info["whitespace"] = layout
             prompt += "\n近白像素占比和近空网格面积占比（百分数）：" + pack(layout)
@@ -353,7 +384,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                                notation.plan, adapter_role="notation")
                     if tool_first and plan["boxes"]:
                         plan = probes.require(plan, "glyph", "typography", "consistency")
-                    notes = notation.measure(views.image, plan, notation_ocr, pp_formula)
+                    notes = notation.measure(views.image, plan, notation_ocr, pp_formula, all_matches=four)
                 notes["adapter"] = notation_adapter
                 views.info["notation"] = notes
                 detail = []
@@ -392,13 +423,20 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if purify and not grounded:
             prompt += (" 每条可精确定位的观察另附 box1000，整图千分整数坐标 [左,上,右,下]。"
                        "跨区域或不确定时填 null。工具未覆盖的部分仅按可见事实记录。")
-        seeds = list(inspection.measurement_leads(role, views.info.get(role, {}), views.image.size)) if grounded else []
+        seeds = list(inspection.measurement_leads(
+            role, views.info.get(role, {}), views.image.size, all_matches=four
+        )) if grounded else []
+        if four:
+            detail_prompt, extra_seeds = render_four.extra(views, role, images)
+            prompt += detail_prompt
+            seeds.extend(extra_seeds)
         if tool_first:
-            seeds.extend(probes.leads(probe, role))
+            seeds.extend(probes.leads(probe, role, all_matches=four))
             prompt = prompt.replace('"checked":"核对范围"', '"checked":""')
+            # Only bound the discovery prompt. Every seed below gets an ID and verification.
             prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
                        "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
-                       + pack([e["finding"] for e in seeds]))
+                       + pack([e["finding"] for e in (seeds[:12] if four else seeds)]))
         inspections[role], result = collect(
             ask, name, prompt, images, role if paper else None, regions,
             measured_observation if tool_first else observation,
@@ -412,13 +450,15 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             keys = [role]
             if role == "notation":
                 keys.append("text_edge_measurement")
-            if role == "panels":
-                keys.append("whitespace")
+            if role == "panels" or (four and role == "encoding"):
+                keys.extend(["panels", "whitespace"])
+            if four and role == "generation_trace":
+                keys = []  # Its raw measurements are already in the preceding snapshot.
             checkpoint.commit("agent_" + role, role=role, checked=inspections[role],
                               candidates=candidates[start_id:], boxes_xyxy=views.boxes,
                               measurements={k: views.info[k] for k in keys if k in views.info})
 
-    if trace_tools:
+    if trace_tools and not four:
         from . import generation_trace
         saved = checkpoint.restore("generation_trace") if checkpoint else None
         if saved:

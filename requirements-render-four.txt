@@ -1,0 +1,4 @@
+-r requirements-image-local.txt
+-r requirements-connections.txt
+-r requirements-notation.txt
+-r requirements-panels.txt

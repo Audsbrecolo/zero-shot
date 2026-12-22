@@ -47,6 +47,7 @@ def main():
     parser.add_argument("--profile", choices=("paper", "microscopy"), default="paper")
     parser.add_argument("--output-dir", type=Path, help="固定的批量输出目录，重复运行自动续跑")
     parser.add_argument("--purify", action="store_true")
+    parser.add_argument("--binary", action="store_true", help="另存二选一结果，保留主裁决及弃判")
     parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2), default=2)
     parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
     for role in ("encoding", "connections", "notation", "panels", "trace"):
@@ -72,14 +73,23 @@ def main():
         return 1
 
     model = None
-    batch_id = checkpoints.digest([str(root), args.backend, args.model, args.base_url, args.profile,
-                                   enhanced, args.purify, args.feedback_rounds, args.policy, tools])[:16]
+    settings = [str(root), args.backend, args.model, args.base_url, args.profile,
+                enhanced, args.purify, args.feedback_rounds, args.policy, tools]
+    if args.binary:
+        settings.append("binary")
+    batch_id = checkpoints.digest(settings)[:16]
     dest = args.output_dir.resolve() if args.output_dir else output / f"batch_{batch_id}"
     dest.mkdir(parents=True, exist_ok=True)
     print(f"输出目录：{dest}", flush=True)
     counts = Counter()
     with (dest / "summary.csv").open("w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=COLUMNS)
+        columns = list(COLUMNS)
+        if args.policy == "render_four":
+            columns += ["repeat_score_x1000", "repeat_status", "comparable_regions", "edge_std",
+                        "edge_count", "candidates", "keep", "drop", "unsure", "cited", "evidence_file"]
+        if args.binary:
+            columns += ["binary_label", "binary_basis"]
+        writer = csv.DictWriter(file, fieldnames=columns)
         writer.writeheader()
         for index, image in enumerate(images, 1):
             relative = image.relative_to(root)
@@ -94,12 +104,20 @@ def main():
                     if model is None:
                         model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
                     report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
-                                 checkpoint=checkpoint, purify=args.purify, feedback_rounds=args.feedback_rounds,
+                                 checkpoint=checkpoint, binary=args.binary, purify=args.purify, feedback_rounds=args.feedback_rounds,
                                  decision_options=DecisionOptions() if enhanced else None, policy=args.policy, **tools)
                 else:
                     print("  已完成，跳过推理。", flush=True)
                 verdict = report["verdict"]
                 save_report(report, path)
+                if args.policy == "render_four":
+                    from science_image.evidence_log import save_evidence
+                    row["evidence_file"] = str(save_evidence(report, path).relative_to(dest))
+                    for src in (report["image"]["rendering"], report["evidence_stats"]):
+                        row.update({k:src[k] for k in columns if k in src})
+                if args.binary:
+                    choice = report["binary_comparison"]
+                    row.update(binary_label=choice["label"], binary_basis=choice["basis"])
                 edge = report["image"].get("text_edge_measurement", {})
                 row.update(label=verdict["label"], explanation=verdict["explanation"],
                            report=str(path.relative_to(dest)), edge_status=edge.get("status", "not_recorded"))

@@ -288,12 +288,12 @@ def facts(report, role):
                 yield dict(kind="empty_tip", **a)
 
 
-def leads(report, role):
-    """Never require an anomaly. Limit expensive crops, keep all probe measurements."""
+def leads(report, role, *, all_matches=False):
+    """Keep every location for render_four and the first of each kind for tool_first."""
     seen = set()
     for i, row in enumerate(facts(report, role), 1):
         kind = row["kind"]
-        if kind in seen:
+        if not all_matches and kind in seen:
             continue
         seen.add(kind)
         boxes = [row["box"]]
@@ -398,7 +398,7 @@ def mask_text(report, words):
         )
 
 
-def preflight(image, engine="tesseract", pp_formula=False):
+def preflight(image, engine="tesseract", pp_formula=False, *, all_matches=False):
     """First checkpoint is available even if the first model request fails."""
     from . import notation, policy
     from .views import measure_text_edges
@@ -408,13 +408,13 @@ def preflight(image, engine="tesseract", pp_formula=False):
     words = edges.get("words", [])
     mask_text(probe, words)
     notes = notation.measure(
-        image, automatic_text(words, image.size), engine, pp_formula
+        image, automatic_text(words, image.size), engine, pp_formula, all_matches=all_matches
     )
     seeds = [
-        dict(role=r, **e) for r in ("encoding", "connections") for e in leads(probe, r)
+        dict(role=r, **e) for r in ("encoding", "connections") for e in leads(probe, r, all_matches=all_matches)
     ]
     seeds.extend(
         dict(role="notation", **e)
-        for e in policy.measurement_leads("notation", notes, image.size)
+        for e in policy.measurement_leads("notation", notes, image.size, all_matches=all_matches)
     )
     return dict(probes=probe, text_edges=edges, notation=notes, leads=seeds)

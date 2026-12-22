@@ -14,6 +14,20 @@
 
 
 
+## 5090 本地运行四个取证 Agent
+
+新策略 `render_four` 依次核验科学逻辑、几何与拓扑、渲染一致性和底层生成痕迹。每个角色完成即保存。原图近邻、边缘窗口、图块和每条候选的复核历史可逐条查看。保留旧策略以便同图对照。
+
+在已准备好 CUDA 版 PyTorch、torchvision 和英文 Tesseract 的环境下，先试一张仓库样例。批量命令中的 `images` 换成你的实际图片目录。
+
+```bash
+python -m pip install -r requirements-render-four.txt
+python detect.py "real/experiment figure/2407.17115_fig1.png" --backend local --decision enhanced --policy render_four --show-evidence --out results/smoke/figure.json
+python batch_detect.py "images" --backend local --decision enhanced --policy render_four --output-dir results/render_four
+```
+
+[运行准备、测量口径、证据字段和断点恢复](docs/render-four.md) · [渲染检测](science_image/rendering.py) · [四个角色](science_image/render_four.py) · [证据导出](science_image/evidence_log.py)
+
 ## 工具主动取证
 
 `--policy tool_first` 在首次请求模型之前保存图表、节点、箭头、背景、OCR 和同字形测量。模型不能通过返回空观察删除工具候选。依旧使用冻结的多模态模型，保留旧策略供同图对照。
@@ -103,7 +117,7 @@ python detect.py "real/experiment figure/2308.14409_fig4.png" --decision enhance
 python detect.py "real/experiment figure/2308.14409_fig4.png" --decision enhanced --decision-scope aegis --out results/scope.json
 ```
 
-增强模式仅用于 `paper` + `agents`，自动启用自净化。可叠加原有的角色工具、痕迹分支和 API 参数。角色工具和 AEROBLADE 须分别指定。角色 LoRA 仅可用于旧策略。裁决调用共享基础模型，不加载专属适配器。严格免训练实验请勿指定训练过的 LoRA。推理不读取真假标签或历史样本，不更新参数。
+增强模式仅用于 `paper` + `agents`，自动启用自净化。可叠加原有的角色工具、痕迹分支和 API 参数。工具主动取证和 render_four 会自动开启角色工具，其余策略可手动指定。AEROBLADE 单独启用。角色 LoRA 仅可用于旧策略。裁决调用共享基础模型，不加载专属适配器。严格免训练实验请勿指定训练过的 LoRA。推理不读取真假标签或历史样本，不更新参数。
 
 ### 如何阅读一张图的裁决
 

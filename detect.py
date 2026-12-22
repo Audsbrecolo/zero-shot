@@ -17,6 +17,7 @@ def print_evidence(report, show_all):
     if stats:
         roles = {"encoding": "数据与视觉编码", "connections": "流程与连接", "notation": "文字与符号",
                  "panels": "面板与对应关系", "generation_trace": "生成痕迹"}
+        roles = report.get("agent_names", roles)
         counts = "，".join(f"{roles.get(k, k)} {n}" for k, n in stats["by_role"].items())
         print(f"候选 {stats['candidates']} 条（{counts}）")
         print(f"保留 {stats['keep']}，存疑 {stats['unsure']}，剔除 {stats['drop']}"
@@ -30,6 +31,8 @@ def print_evidence(report, show_all):
             row = reviews[key]
             status = labels[row["status"]] + ("，已引用" if key in cited else "")
             score = f" 评分 {row['reward']:.3f}" if "reward" in row else ""
+            if "fact_reward" in row:
+                score = f" 事实 {row['fact_reward']:.3f} 来源 {row['source_reward']:.3f}"
             print(f"  {key} [{status}]{score} · {e['location']} · {e['finding']} · {row['reason']}")
         elif key in cited:
             print(f"  {key} · {e['location']} · {e['finding']}")
@@ -118,6 +121,8 @@ def main():
             from science_image import notation
         if panel_tools:
             from science_image import panels
+        if args.policy == "render_four" and args.out is None:
+            args.out = Path("results/render_four") / (args.image.name + ".json")
         views = ImageViews(args.image, profile=args.profile)
         checkpoint = None
         if not args.trace_only:
@@ -181,6 +186,12 @@ def main():
 def show_report(report, args):
     if args.out:
         save_report(report, args.out)
+        if report.get("policy") == "render_four":
+            from science_image.evidence_log import save_evidence
+            print(f"逐条记录 {save_evidence(report, args.out)}")
+            r = report["image"]["rendering"]
+            print(f"可比区域 {r['comparable_regions']}，Q10×1000 {r['repeat_score_x1000']}，"
+                  f"边缘窗口 {r['edge_count']}，波动中位数 {r['edge_std']}")
     verdict = report["verdict"]
     print(f"判断：{LABELS[verdict['label']]}\n依据：{verdict['explanation']}")
     print_evidence(report, args.show_evidence)

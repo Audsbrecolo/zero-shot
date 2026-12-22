@@ -6,7 +6,7 @@ import cv2
 from skimage.metrics import structural_similarity
 
 
-def compare(regions, masks):
+def compare(regions, masks, *, limit=32):
     references = defaultdict(list)
     checks, alignment = [], []
     for region in regions:
@@ -49,4 +49,4 @@ def compare(regions, masks):
             if len(references[ch]) < 6:
                 references[ch].append((sample, normalized))
     checks.sort(key=lambda r: r["ssim"])
-    return dict(comparisons=checks[:32], unaligned=alignment)
+    return dict(comparisons=checks[:limit], unaligned=alignment)

@@ -48,7 +48,7 @@ def plan(data):
     return dict(kind=data["kind"], boxes=boxes, tools=list(dict.fromkeys(tools)))
 
 
-def measure(image, p, ocr="tesseract", pp_formula=False):
+def measure(image, p, ocr="tesseract", pp_formula=False, *, all_matches=False):
     p = plan(p)
     if ocr not in ("tesseract", "paddle"):
         raise ValueError("未知文字识别引擎")
@@ -66,7 +66,7 @@ def measure(image, p, ocr="tesseract", pp_formula=False):
         if "formula" in tools:
             item["formula"] = formula_tool.analyze(item, crop, pp_formula, warnings)
     if "glyph" in tools:
-        result["glyph"] = glyph_tool.compare(regions, masks)
+        result["glyph"] = glyph_tool.compare(regions, masks, limit=None if all_matches else 32)
     if "unit" in tools:
         result["unit"] = unit_tool.analyze(regions)
     if "consistency" in tools:

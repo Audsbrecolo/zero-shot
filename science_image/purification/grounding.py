@@ -60,6 +60,8 @@ def evaluate(item, reading, raw, history, facts, positions):
     expected = {"provenance": "real", "artifact": "ai_generated"}.get(basis)
     if original != expected or raw["alternative_status"] != "ruled_out":
         review["direction"] = "neutral"
+    if item["role"] == "generation_trace":
+        review["direction"] = "neutral"
     result = assess(item, reading, review, history, facts)
     issues, parts = result["issues"], result["components"]
     conflict = any(v["status"] == "outside_only" for v in positions.values())
@@ -68,12 +70,13 @@ def evaluate(item, reading, raw, history, facts, positions):
     matched = [k for k in refs if facts[k]["reliable"] and relevance(item, facts[k]) > 0]
     supported = bool(matched) and len(matched) == len(refs) and review["tool"] == "supports"
     origin = item.get("origin_fact") or ""
-    if ".probe." in origin:
+    aggregate = ".render." in origin or any(".render." in ref for ref in refs)
+    if ".probe." in origin or ".render." in origin or ".trace." in origin:
         # Different tools may overlap spatially. A nearby OCR result cannot confirm
         # a count or endpoint. A probe alone is at most one weak source of support.
         supported = supported and origin in matched
-        if not supported:
-            review["direction"] = "neutral"
+    if not supported and (aggregate or ".probe." in origin):
+        review["direction"] = "neutral"
     if review["tool"] == "supports" and not supported and "tool" not in issues:
         issues.append("tool")
     if conflict:
@@ -98,7 +101,7 @@ def evaluate(item, reading, raw, history, facts, positions):
     # may lower this cap. It cannot promote ordinary observations to source votes.
     # A single numerical inconsistency may be a plotting mistake. Only the
     # measured glyph comparison can qualify here, with a corroborating review.
-    strong = ".probe." not in origin and basis == "artifact" and any(
+    strong = not aggregate and ".probe." not in origin and basis == "artifact" and any(
         (".glyph." in k and facts[k]["value"].get("contour_changed"))
         for k in matched
     )

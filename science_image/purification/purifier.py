@@ -11,6 +11,9 @@ from .verification_tool import blind_read, lookup, measure_role
 
 
 def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=None, grounded=False, progress=lambda message: None):
+    four = "rendering" in views.info
+    if four:
+        from ..render_four import VERIFY
     items = [dict(e, boxes_xyxy=boxes_for(e, views), original_size=views.image.size) for e in candidates]
     history = {e["id"]: [] for e in items}
     records, latest, edges, decisions = {}, {}, set(), {}
@@ -77,6 +80,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             prompt = (
                 header
                 + (grounding.VERIFY_EXTRA if grounded else "")
+                + (VERIFY if four else "")
                 + (" 同一事实仅归因不同请用 interpretation，只有互斥的事实才用 conflict。" if resolver else "")
                 + "\n核对要点："
                 + pack({role: CHECKS[role] for role in roles})
@@ -100,6 +104,12 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 else:
                     effective = by_id[key]
                     assessed = reliability_tool.assess(item, reads[key], effective, history[key], facts)
+                if four:
+                    # Location, independent visual agreement, direct tool support.
+                    # A confirmed measurement can have zero attribution reward.
+                    parts = assessed["components"]
+                    score = sum(parts[k] or 0.0 for k in ("localization", "stability", "tool")) / 3
+                    assessed["fact_reward"] = 0.0 if assessed["refuted"] else round(score, 4)
                 history[key].append(
                     dict(
                         round=turn,
@@ -143,6 +153,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 pending=list(feedback),
                 conflicts=active,
                 decisions={k: v["status"] for k, v in decisions.items()},
+                **(dict(fact_rewards={k:d["fact_reward"] for k,d in decisions.items()},
+                        source_rewards={k:d["reward"] for k,d in decisions.items()}) if four else {}),
             )
         )
         if checkpoint:
@@ -150,6 +162,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             checkpoint.commit(
                 name, round=turn, event=events[-1], decisions=decisions,
                 rewards={key: d["reward"] for key, d in decisions.items()},
+                **({"fact_rewards": events[-1]["fact_rewards"]} if four else {}),
                 history={e["id"]: history[e["id"]][-1] for e in pending},
                 edges=sorted(edges), feedback=feedback,
                 measurements=[records[role, turn] for role in groups],
@@ -181,6 +194,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 direction=last["direction"] if decision["status"] == "keep" else "neutral",
                 source_ids=last["source_ids"],
                 reward=decision["reward"],
+                **(dict(fact_reward=decision["fact_reward"], source_reward=decision["reward"]) if four else {}),
                 duplicate_of=decision.get("duplicate_of"),
                 **({k: decision[k] for k in ("reliability", "discrimination", "issues")} if grounded else {}),
             )

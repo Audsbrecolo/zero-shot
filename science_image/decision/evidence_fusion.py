@@ -24,13 +24,20 @@ def components(log):
         if edge["kind"] in ("duplicate", "dependency", "interpretation"):
             union(edge["left"], edge["right"])
     seen = {}
+
+    def link(i, source):
+        # Native shape and edge statistics share a rasterization process.
+        # Neither the two summaries nor their sensitivity controls get two votes.
+        group = "notation.0.render" if source.startswith("notation.0.render.") else source
+        union(i, seen.setdefault(group, i))
+
     for i, events in log["history"].items():
         for event in events:
             source = event.get("assessment", {}).get("origin_fact")
             if source:
-                union(i, seen.setdefault(source, i))
+                link(i, source)
             for source in event["review"]["source_ids"]:
-                union(i, seen.setdefault(source, i))
+                link(i, source)
     groups = defaultdict(list)
     for i in parent:
         groups[root(i)].append(i)

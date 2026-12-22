@@ -15,13 +15,19 @@ def blind_read(views, items, role, ask, stage, turn, feedback, *, isolated=False
     ids = [item["id"] for item in items]
     # Even the location text can contain the previous claimed number.
     tasks = [{"id": i, "task": feedback.get(i, {}).get("task", "按区域独立检查")} for i in ids]
-    prompt = BLIND + CHECKS[role] + "\n复查任务：" + pack(tasks)
+    check = CHECKS[role]
+    if "rendering" in views.info:
+        if role == "encoding":
+            check += CHECKS["panels"]
+        if role == "notation":
+            check += "若为相邻图形或线段，核对形状、轮廓、边缘及可比性。看不清文字时不要猜字符。"
+    prompt = BLIND + check + "\n复查任务：" + pack(tasks)
     if isolated:
         # Keep the original bounds even on feedback. A larger margin could expose
         # the very word that we need to verify is INSIDE the requested crop.
         prompt = ("只读取编号下方的原始局部，编号和白色画布由程序添加。"
                   "共享同一局部的多个 ID 分别回答。不推断框外内容或来源。"
-                  + READ_FORMAT + CHECKS[role] + "\n复查任务：" + pack(tasks))
+                  + READ_FORMAT + check + "\n复查任务：" + pack(tasks))
         if "probes" in views.info:
             prompt = prompt.replace(READ_FORMAT, (
                 "按任务列表中的真实 ID 各返回一行。只返回 JSON 对象，readings 数组每项含 id、"
@@ -124,6 +130,17 @@ def measure_role(views, role, turn):
             key = f"{role}.{turn}.probe.{i}"
             info["facts"][key] = dict(role=role, round=turn, size=sample["size"],
                                       value=value, reliable=True)
+    if "rendering" in views.info and not turn:
+        from .. import render_four
+        if role == "encoding":
+            for i, (name, value, reliable) in enumerate(_records("panels", views.info["panels"]), 1):
+                info["facts"][f"encoding.0.panels.{name}.{i}"] = dict(
+                    role=role, round=0, size=list(size), value=value, reliable=reliable)
+        if role in ("notation", "generation_trace"):
+            records = (render_four.render_facts(views.info["rendering"]) if role == "notation"
+                       else render_four.trace_facts(original))
+            for key, value in records:
+                info["facts"][key] = dict(role=role, round=0, size=list(size), value=value, reliable=True)
     if not original.get("tools"):
         info["status"] = "measured" if info["facts"] else "not_applicable"
         return info
@@ -138,7 +155,8 @@ def measure_role(views, role, turn):
         tool = import_module(f"science_image.{role}")
         image = views.image.resize(size, Image.Resampling.LANCZOS)
         try:
-            data = tool.measure(image, original["plan"], original.get("ocr_engine", "tesseract"))
+            options = {"all_matches": True} if role == "notation" and "rendering" in views.info else {}
+            data = tool.measure(image, original["plan"], original.get("ocr_engine", "tesseract"), **options)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ImportError) as exc:
             info.update(status="unavailable", warnings=[type(exc).__name__])
             return info
