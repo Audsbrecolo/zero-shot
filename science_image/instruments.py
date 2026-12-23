@@ -22,13 +22,17 @@ def contrast(native, controls, metric):
     """
     a = native[metric]
     bs = [controls[k][metric] for k in ("resize75", "resize73_jpeg80")]
-    if a is None or None in bs or min(bs) <= 0:
+    return contrast_values(a, bs, controls["white248"][metric])
+
+
+def contrast_values(a, bs, white):
+    """Use each available perturbation once, including a single fresh retest."""
+    if not bs or a is None or None in bs or min(bs) <= 0:
         return None, "missing_or_degenerate_control"
     ratios = [(2 * a - b) / (2 * a + b) for b in bs]
     if min(ratios) <= 0 <= max(ratios):
         return 0.0, "scale_sensitive"
     score = min(ratios, key=abs)
-    white = controls["white248"][metric]
     if white is None or any((2 * white - b) * score <= 0 for b in bs):
         return 0.0, "background_sensitive"
     return round(score, 6), "self_control"
@@ -89,12 +93,20 @@ def reconcile(item, raw):
     check = item.get("numeric")
     if not check:
         return raw
-    reason = raw["reason"]
-    conflict = (
-        check.get("all_pixels_equal") is False
-        and re.search(r"(灰度|像素).{0,12}(完全一致|完全相同|全等)|逐像素一致", reason)
-        or check.get("all_counts_equal_legend") is False
-        and re.search(r"(图例|柱数|柱子).{0,35}(?<!不)(?<!未)(匹配|一致|相同|一一对应)", reason)
+    # An equality predicate embedded in a negation is not an assertion.
+    # Remove just that predicate so another affirmative clause is still checked.
+    reason = re.sub(
+        r"(?:并非|非|未|不|没有|无法|不能|难以|没)"
+        r"(?:达到|检出|确认|证明|显示|观察到|实现|发现|说明|认为|能|是|为|呈现|逐|像素|灰度|级|完全|严格|一一|相互|直接|可|\s)*"
+        r"(?:一致|相同|全等|匹配|对应)", "", raw["reason"]
+    )
+    clauses = re.split(r"[，,。；;！!？?\n]", reason)
+    conflict = any(
+        (check.get("all_pixels_equal") is False
+         and re.search(r"(?:灰度|像素).{0,12}(?:完全一致|完全相同|全等)|逐像素一致", clause))
+        or (check.get("all_counts_equal_legend") is False
+            and re.search(r"(?:图例(?:色块|项)?(?:数|数量)|柱数|柱子数量|柱子个数).{0,35}(?:匹配|一致|相同|一一对应)", clause))
+        for clause in clauses
     )
     if conflict:
         return dict(

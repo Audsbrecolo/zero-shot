@@ -57,7 +57,7 @@ def qualify_instruments(cards, views, ask):
     return result
 
 
-def adjudicate(views, candidates, reviews, log, ask, resolver):
+def adjudicate(views, candidates, reviews, log, ask, resolver, *, checkpoint=None):
     options = resolver.options
     four = "rendering" in views.info
     try:
@@ -89,6 +89,11 @@ def adjudicate(views, candidates, reviews, log, ask, resolver):
         from ..instruments import panel
 
         audit["instruments"] = panel(candidates, reviews, log)
+        if options.scope == "binary" and options.render_judge == "adaptive":
+            from . import render_judge
+            return render_judge.adjudicate(
+                views, candidates, reviews, log, ask, options, cards, audit, checkpoint
+            )
 
     def finish(result, reason):
         audit["outcome"] = reason

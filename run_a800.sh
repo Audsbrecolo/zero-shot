@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 archive=${RUN125_ZIP:-"$PWD/run125.zip"}
-out=${RENDER_OUT:-"$PWD/results/render125_v2"}
+out=${RENDER_OUT:-"$PWD/results/render125_v3"}
 ocr=${RENDER_OCR_PREFIX:-"$HOME/.local/share/zero-shot-ocr"}
 action=${1:-start}
 if [[ ! -f "$archive" ]]; then

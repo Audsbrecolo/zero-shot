@@ -29,7 +29,7 @@ def screen(render, scan):
     )
 
 
-def replay(path):
+def replay(path, *, compare=False):
     with ZipFile(path) if path.is_file() else nullcontext(None) as z:
 
         def read(name):
@@ -49,6 +49,7 @@ def replay(path):
                 for p in path.glob("part*/reports/*.checkpoints/*/rendering.json")
             ]
         )
+        hashes = {}
         scores = {}
         for name in names:
             if not name.endswith("/rendering.json") or ".checkpoints/" not in name:
@@ -62,6 +63,7 @@ def replay(path):
                 raise ValueError(f"检查点图像不一致 {image}")
             if image in scores:
                 raise ValueError(f"同一图像有多份检查点，请使用单一配置的结果目录 {image}")
+            hashes[image] = r["image_sha256"]
             scores[image] = screen(r["data"], s["probes"])
         if not scores:
             raise ValueError("未找到 run125 的渲染和像素检查点。")
@@ -71,22 +73,64 @@ def replay(path):
             r["image"] for r in rows
         }:
             raise ValueError("汇总表与检查点文件名冲突。")
-        return [
-            dict(image=r["image"], **scores.get(r["image"], dict(prediction="missing")), truth=r["truth"])
-            for r in rows
-        ]
+        result = []
+        for row in rows:
+            image = row["image"]
+            outcome = dict(image=image, **scores.get(image, dict(prediction="missing")), truth=row["truth"])
+            if compare:
+                if row.get("image_sha256") and image in hashes and row["image_sha256"] != hashes[image]:
+                    raise ValueError(f"报告和工具检查点图像不同 {image}")
+                for key in ("label", "binary_label"):
+                    value = row.get(key) if row.get("status") == "ok" else None
+                    outcome[key] = value or "missing"
+                    outcome[key + "_change"] = change(outcome["prediction"], outcome[key], row["truth"])
+                outcome["judge_level"] = row.get("judge_level", "")
+                outcome["binary_basis"] = row.get("binary_basis", "")
+            result.append(outcome)
+        return result
+
+
+def change(before, after, truth):
+    """Compare fixed predictions, keeping abstentions out of correct/error flips."""
+    if "missing" in (before, after):
+        return "缺结果"
+    if after == "uncertain":
+        if before == "uncertain":
+            return "均弃判"
+        return "正确转弃判" if before == truth else "错误转弃判"
+    if before == "uncertain":
+        return "补对" if after == truth else "补错"
+    if before != after:
+        return "纠正" if after == truth else "改错"
+    return "保持正确" if after == truth else "仍错"
 
 
 def main():
     parser = argparse.ArgumentParser(description="只按初始工具测量复算，独立于最终分类结果。")
     parser.add_argument("input", type=Path)
     parser.add_argument("--csv", type=Path, help="可选的新 CSV 文件，不覆盖原始报告")
+    parser.add_argument(
+        "--compare", action="store_true", help="逐图对照主裁决与二选一，分别统计改错、纠正、弃判"
+    )
     args = parser.parse_args()
-    rows = replay(args.input)
+    rows = replay(args.input, compare=args.compare)
     if args.csv:
         with args.csv.open("x", encoding="utf-8-sig", newline="") as f:
             writer = csv.DictWriter(
-                f, fieldnames=["image", "repeat", "edge", "bar_count", "score", "prediction", "truth"]
+                f,
+                fieldnames=["image", "repeat", "edge", "bar_count", "score", "prediction", "truth"]
+                + (
+                    [
+                        "label",
+                        "label_change",
+                        "binary_label",
+                        "binary_label_change",
+                        "judge_level",
+                        "binary_basis",
+                    ]
+                    if args.compare
+                    else []
+                ),
             )
             writer.writeheader()
             writer.writerows(rows)
@@ -96,6 +140,25 @@ def main():
         print(label, {k: counts[label, k] for k in ("real", "ai_generated", "uncertain", "missing")})
     covered = [r for r in rows if r["prediction"] in ("real", "ai_generated")]
     print("有方向", len(covered), "其中与真值一致", sum(r["truth"] == r["prediction"] for r in covered))
+
+    if args.compare:
+        for key, name in (("label", "主裁决"), ("binary_label", "二选一")):
+            for group in ("all", "real", "ai_generated"):
+                subset = [r for r in rows if group == "all" or r["truth"] == group]
+                decided = [r for r in subset if r[key] in ("real", "ai_generated")]
+                correct = sum(r[key] == r["truth"] for r in decided)
+                print(
+                    name,
+                    group,
+                    "总数",
+                    len(subset),
+                    "有方向",
+                    len(decided),
+                    "正确",
+                    correct,
+                    "相对初始工具",
+                    dict(Counter(r[key + "_change"] for r in subset)),
+                )
 
 
 if __name__ == "__main__":

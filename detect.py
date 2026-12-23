@@ -197,7 +197,11 @@ def show_report(report, args):
     print_evidence(report, args.show_evidence)
     if "decision" in report:
         audit = report["decision"]
-        print(f"增强裁决 · 来源支持分（非概率） {audit['fusion']['support']}")
+        if "adaptive" in audit:
+            print("主动裁决 · 复测后方向分（非概率）", audit["adaptive"].get("fusion", {}).get("score"),
+                  audit["outcome"])
+        else:
+            print(f"增强裁决 · 来源支持分（非概率） {audit['fusion']['support']}")
         if audit["reward"]:
             reward = audit["reward"]
             print(f"裁决检查通过比例 {reward['score']:.1%}，未通过项 {reward['failed']}")

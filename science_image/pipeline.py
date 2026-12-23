@@ -280,7 +280,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 if four:
                     panel = decision_log["instruments"]
                     comparison = instruments.binary_choice(panel, decision_log["blocking"])
-                    context = [r for r in panel["records"] if r["reason"] not in ("excluded","contested","explained")]
+                    if comparison and "adaptive" in decision_log:
+                        comparison["basis"] = "measurement_screen"
+                        comparison["explanation"] += " 局部意见与总体测量分开记录，仅供强制二分类对照。"
+                    context = [r for r in panel["records"] if r["reason"] not in ("excluded","contested","explained","duplicate","contradicted")]
                     support = dict(verified=support, measurements=context,
                                    limits="只比较可核查的事实。测量不等于来源。不要根据研究主题、排版规范或图中出现大模型推断来源。")
                 if comparison is None:
@@ -574,7 +577,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         purification["trace_checks"] = trace_checks(views.info["generation_trace"], by_id)
     if resolver:
         from .decision.judge import adjudicate
-        verdict, decision_log = adjudicate(views, candidates, by_id, purification, ask, resolver)
+        verdict, decision_log = adjudicate(views, candidates, by_id, purification, ask, resolver, checkpoint=checkpoint)
         return report(verdict, checked)
     kept = [{"id": e["id"], "region": e["region"], "location": e["location"], "finding": e["finding"],
              "alternative": e["alternative"], "direction": by_id[e["id"]]["direction"],

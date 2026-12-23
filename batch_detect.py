@@ -49,6 +49,8 @@ def main():
     parser.add_argument("--purify", action="store_true")
     parser.add_argument("--binary", action="store_true", help="另存二选一结果，保留主裁决及弃判")
     parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2), default=2)
+    parser.add_argument("--render-judge", choices=("adaptive","strict"), default="adaptive",
+                        help="render_four 二分类使用主动裁决或旧门槛对照")
     parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
     for role in ("encoding", "connections", "notation", "panels", "trace"):
         parser.add_argument(f"--{role}-tools", action="store_true")
@@ -75,6 +77,8 @@ def main():
     model = None
     settings = [str(root), args.backend, args.model, args.base_url, args.profile,
                 enhanced, args.purify, args.feedback_rounds, args.policy, tools]
+    if args.policy == "render_four":
+        settings.append(args.render_judge)
     if args.binary:
         settings.append("binary")
     batch_id = checkpoints.digest(settings)[:16]
@@ -88,7 +92,9 @@ def main():
             columns += ["repeat_score_x1000", "repeat_status", "comparable_regions", "edge_std",
                         "edge_count", "candidates", "keep", "drop", "unsure", "cited", "evidence_file",
                         "instrument_score", "instrument_groups", "primary_tool_votes", "decision_outcome",
-                        "format_degraded", "purification_rounds", "checkpoint_dir"]
+                        "format_degraded", "purification_rounds", "checkpoint_dir",
+                        "image_sha256", "judge_eligible", "render_judge", "judge_level", "judge_score", "judge_reward", "judge_failed",
+                        "judge_focus", "previous_screen", "judge_proposal"]
         if args.binary:
             columns += ["binary_label", "binary_basis"]
         writer = csv.DictWriter(file, fieldnames=columns)
@@ -109,7 +115,7 @@ def main():
                         model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
                     report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
                                  checkpoint=checkpoint, binary=args.binary, purify=args.purify, feedback_rounds=args.feedback_rounds,
-                                 decision_options=DecisionOptions() if enhanced else None, policy=args.policy, **tools)
+                                 decision_options=DecisionOptions(render_judge=args.render_judge) if enhanced else None, policy=args.policy, **tools)
                 else:
                     print("  已完成，跳过推理。", flush=True)
                 verdict = report["verdict"]
@@ -119,6 +125,15 @@ def main():
                     row["evidence_file"] = str(save_evidence(report, path).relative_to(dest))
                     audit = report["decision"]
                     panel = audit["instruments"]
+                    state = audit.get("adaptive", {})
+                    row.update(image_sha256=report["image"]["sha256"],
+                               judge_eligible=len(state.get("eligible_ids", [])) if state else None,
+                               render_judge=args.render_judge, judge_level=state.get("level"),
+                               judge_score=state.get("fusion", {}).get("score"),
+                               judge_reward=(audit.get("reward") or {}).get("score"),
+                               judge_failed=",".join(state.get("failed", [])),
+                               judge_focus=state.get("focus"), previous_screen=state.get("previous_screen"),
+                               judge_proposal=(audit.get("initial") or {}).get("label"))
                     row.update(instrument_score=panel["score"],instrument_groups=len(panel["groups"]),
                                primary_tool_votes=sum(bool(c.get("vote") and c.get("instrument_weight"))
                                                       for c in audit["assessments"].values()),

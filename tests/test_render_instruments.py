@@ -1,5 +1,6 @@
 """No downloaded weights or labeled examples. Exercise the actual pipeline and checkpoints."""
 
+from dataclasses import replace
 import json
 import tempfile
 import unittest
@@ -98,7 +99,7 @@ class InstrumentsTest(unittest.TestCase):
             model,
             checkpoint=self.ck(),
             policy="render_four",
-            decision_options=SMALL,
+            decision_options=replace(SMALL, render_judge="strict"),
             feedback_rounds=rounds,
             binary=True,
         )

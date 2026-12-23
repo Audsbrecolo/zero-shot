@@ -1,6 +1,7 @@
 """Rendering controls and fixed four-role integration without downloaded weights."""
 
 import csv
+from dataclasses import replace
 import json
 import sys
 import tempfile
@@ -154,7 +155,7 @@ class RenderTests(unittest.TestCase):
             model,
             checkpoint=self.checkpoint(),
             policy="render_four",
-            decision_options=SMALL,
+            decision_options=replace(SMALL, render_judge="strict"),
         )
 
     def test_recover_blind_read_and_preserve_dropped_history(self):
@@ -214,6 +215,7 @@ class RenderTests(unittest.TestCase):
             "enhanced",
             "--policy",
             "render_four",
+            "--render-judge", "strict",
             "--binary",
         ]
         with (

@@ -17,6 +17,11 @@ def records(report):
                    ids=[e["id"] for e in report["candidates"] if e["role"]==role])
     for event in log["rounds"]:
         yield dict(record_type="purification_round", **event)
+    if "adaptive" in report["decision"]:
+        audit = report["decision"]
+        yield dict(record_type="render_judge", **audit["adaptive"], proposal=audit.get("initial"),
+                   hypotheses=audit["hypotheses"], counterfactual=audit["counterfactual"],
+                   stability=audit["stability"], reward=audit["reward"], blocking=audit["blocking"])
     yield dict(record_type="decision", verdict=report["verdict"], binary=report.get("binary_comparison"),
                instruments=report["decision"].get("instruments"), fusion=report["decision"]["fusion"],
                outcome=report["decision"]["outcome"], reward=report["decision"].get("reward"),

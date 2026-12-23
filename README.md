@@ -26,7 +26,7 @@ python detect.py "real/experiment figure/2407.17115_fig1.png" --backend local --
 python batch_detect.py "images" --backend local --decision enhanced --policy render_four --output-dir results/render_four
 ```
 
-[A800 双卡重跑 125 张、工具参与裁决和逐轮奖励](docs/a800-render125.md) · [运行准备、测量口径、证据字段和断点恢复](docs/render-four.md) · [渲染检测](science_image/rendering.py) · [四个角色](science_image/render_four.py) · [证据导出](science_image/evidence_log.py)
+[主动裁决 Agent v3 与证据分级](docs/render-judge-v3.md) · [A800 双卡重跑 125 张、工具参与裁决和逐轮奖励](docs/a800-render125.md) · [运行准备、测量口径、证据字段和断点恢复](docs/render-four.md) · [渲染检测](science_image/rendering.py) · [四个角色](science_image/render_four.py) · [证据导出](science_image/evidence_log.py)
 
 ## 工具主动取证
 
@@ -120,6 +120,8 @@ python detect.py "real/experiment figure/2308.14409_fig4.png" --decision enhance
 增强模式仅用于 `paper` + `agents`，自动启用自净化。可叠加原有的角色工具、痕迹分支和 API 参数。工具主动取证和 render_four 会自动开启角色工具，其余策略可手动指定。AEROBLADE 单独启用。角色 LoRA 仅可用于旧策略。裁决调用共享基础模型，不加载专属适配器。严格免训练实验请勿指定训练过的 LoRA。推理不读取真假标签或历史样本，不更新参数。
 
 ### 如何阅读一张图的裁决
+
+以下为通用增强模式及旧门槛的说明。四角色二类来源检测默认走[主动裁决](docs/render-judge-v3.md)，请看 `decision.adaptive`。加 `--render-judge strict` 可以对照原门槛。
 
 1. 先看 `verdict` 和 `decision.outcome`。结果可以是采纳、证据不足、关键冲突未解决或裁决检查失败。若有初判，可在 `decision.initial` 对照其支持 ID、反证 ID 和替代解释。
 2. 按 ID 查 `decision.assessments`。适用性审查结合原图、局部、盲读和引用的实际测量，区分观察是否可信与其对来源有无判别力。仅有视觉读数时标为 `visual_only`。不适用的记录不进裁决。中性观察、生成痕迹和 AEROBLADE 都没有来源票。
