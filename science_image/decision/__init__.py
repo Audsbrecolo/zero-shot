@@ -24,8 +24,11 @@ class DecisionOptions:
     decision_reward: bool = True
     stability_check: bool = True
     render_judge: str = "adaptive"
+    purification_mode: str = "active"
 
     def __post_init__(self):
+        if self.purification_mode not in ("active", "standard"):
+            raise ValueError("未知自净化模式。")
         if self.render_judge not in ("strict", "adaptive"):
             raise ValueError("未知的渲染裁决模式。")
         if self.scope not in ("binary", "aegis"):
@@ -47,6 +50,8 @@ def add_arguments(parser):
         choices=("baseline", "enhanced"),
         help="默认 baseline。enhanced 开启完整裁决并自动启用自净化",
     )
+    group.add_argument("--purification-mode", choices=("active", "standard"), default="active",
+                       help="render_four 使用主动补证或旧版反馈对照")
     group.add_argument("--render-judge", choices=("strict", "adaptive"), default="adaptive",
                        help="仅 render_four 二分类生效。adaptive 主动裁决，strict 对照旧门槛。")
     group.add_argument("--decision-scope", choices=("binary", "aegis"), help="aegis 单列局部 AI 编辑")
@@ -79,6 +84,7 @@ def from_args(args):
         flags["conflict_resolution"] = True
     return DecisionOptions(
         scope=args.decision_scope or "binary",
+        purification_mode=getattr(args, "purification_mode", "active"),
         render_judge=getattr(args,"render_judge","adaptive"),
         rounds=1 if args.decision_rounds is None else args.decision_rounds,
         **flags,

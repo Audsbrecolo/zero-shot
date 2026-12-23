@@ -12,6 +12,9 @@ from .verification_tool import blind_read, lookup, measure_role
 
 def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=None, grounded=False, progress=lambda message: None):
     four = "rendering" in views.info
+    proactive = four and grounded and resolver is not None and resolver.options.purification_mode == "active"
+    if proactive:
+        from . import active_tools
     if four:
         from ..render_four import VERIFY
         from .. import instruments, recovery
@@ -23,6 +26,18 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
     positions = {e["id"]: grounding.location_check(e, views.info) for e in items} if grounded else {}
     # Round 3 is reserved for one targeted read, even when ordinary feedback is disabled.
     for turn in [*range(rounds + 1), *([3] if resolver else [])]:
+        supplements = {}
+        if proactive and turn in (1, 2) and pending:
+            # A tool snapshot precedes the blind read so an interrupted VLM call does
+            # not require rerunning the measurements. Restore in the same chain order.
+            stage = f"purification_tools_{turn}"
+            cached = checkpoint.restore(stage) if checkpoint else None
+            if cached:
+                supplements = cached["supplements"]
+            else:
+                supplements = active_tools.collect(views.image, pending, feedback, records, turn, progress)
+                if checkpoint:
+                    checkpoint.commit(stage, supplements=supplements)
         name = f"purification_round_{turn}"
         saved = checkpoint.restore(name) if checkpoint else None
         if saved:
@@ -47,7 +62,18 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             targets = resolver.route(views, items, decisions, edges, active, ask)
             pending = [e for e in items if e["id"] in targets]
         if not pending:
+            if active and turn < 3:
+                continue
             break
+        proofs = {}
+        round_positions = dict(positions)
+        if proactive:
+            for item in pending:
+                key = item["id"]
+                proofs[key] = [h["supplement"] for h in history[key] if "supplement" in h]
+                if key in supplements:
+                    proofs[key].append(supplements[key])
+                round_positions[key] = active_tools.positions_with_hits(positions[key], proofs[key])
         groups = defaultdict(list)
         for e in pending:
             groups[e["role"]].append(e)
@@ -65,7 +91,12 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                     label = stage if subset is part else stage + "/" + "-".join(e["id"] for e in subset)
                     return blind_read(views, subset, role, ask, label, turn, feedback, isolated=grounded)
                 reads.update(recovery.split_or_mark(part, read_subset, recovery.missing_reading) if four else read_subset(part))
-            records[role, turn] = measure_role(views, role, turn)
+            # In active feedback re-use the original facts and only remeasure the requested targets.
+            if supplements:
+                records[role, turn] = dict(role=role, round=turn, size=list(views.image.size),
+                    facts={}, status="targeted", warnings=[], supplement_refs=[supplements[e["id"]]["ref"] for e in group])
+            else:
+                records[role, turn] = measure_role(views, role, turn)
 
         facts_for_review = {}
         def verify_subset(part, stage):
@@ -82,8 +113,15 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                         # Do not bias the reviewer with our signed experimental heuristic.
                         row["numeric"] = {k:v for k,v in row["numeric"].items() if k not in ("score","rule")}
                     row["candidate_ids"] = grounding.candidates_for(e, facts)
-                    row["text_position"] = {k: v["status"] for k, v in positions[e["id"]].items()}
+                    row["text_position"] = {k: v["status"] for k, v in round_positions[e["id"]].items()}
+                    if proactive and proofs[e["id"]]:
+                        row["supplements"] = [active_tools.visible(p) for p in proofs[e["id"]]]
             header = verification_prompt(grounded)
+            if proactive and turn:
+                header += (" supplements 是已绑定本条的补测，说明它有无解决存疑前提。"
+                           "confirmed 只表示复测稳定，unstable 表示对测量条件敏感。"
+                           "OCR 仅核对框内文字。缺测、噪声或浅色笔画不得单独归因。"
+                           "source_ids 仍只填工具记录表里的 ID，补测由程序自动关联。")
             if four and turn:
                 header += " 此轮专查先前未解决的前提，特别核对数值比较和替代解释是否有依据，不得盲从上轮。"
             if "probes" in views.info:
@@ -119,7 +157,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 if grounded:
                     effective, assessed = grounding.evaluate(
                         item, reads[key], instruments.reconcile(item, by_id[key]) if four else by_id[key],
-                        history[key], facts_for_review[key], positions[key]
+                        history[key], facts_for_review[key], round_positions[key]
                     )
                 else:
                     effective = by_id[key]
@@ -138,6 +176,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                     if assessed["status"]!="drop" and (reads[key].get("unavailable") or by_id[key].get("unavailable")):
                         assessed.update(status="unsure", fact_reward=0., direction="neutral", reward=0., discrimination=0.)
                         effective.update(direction="neutral")
+                if proactive:
+                    active_tools.apply(proofs[key], assessed, effective)
                 history[key].append(
                     dict(
                         round=turn,
@@ -145,6 +185,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                         review=effective,
                         **({"raw_review": by_id[key]} if grounded else {}),
                         feedback=feedback.get(key),
+                        **({"supplement": supplements[key]} if key in supplements else {}),
                         assessment=assessed,
                     )
                 )
@@ -165,6 +206,10 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             event["after_graph"] = deepcopy(decisions[key])
             if turn:
                 event["resolution_reward"] = int(decisions[key]["status"] != "unsure")
+                if key in supplements:
+                    prior = history[key][-2]["after_graph"]
+                    event["fact_delta"] = round(decisions[key]["fact_reward"] - prior["fact_reward"], 4)
+                    event["resolved_from_unsure"] = int(prior["status"] == "unsure" and decisions[key]["status"] != "unsure")
         feedback = feedback_controller.plan(decisions)
         stopped = {}
         if four and turn == 0 and rounds:
@@ -172,11 +217,21 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             # accepted as facts but never tested for attribution.
             for key,d in decisions.items():
                 if (d.get("instrument_score") and d["status"]=="keep"
-                    and history[key][-1]["review"]["alternative_status"]=="na"):
+                    and (proactive or history[key][-1]["review"]["alternative_status"]=="na")):
                     feedback[key] = dict(previous_reward=d["reward"],issues=["alternative"],
                         task="独立读取比较对象的边界和可比性。排查分组、分割、压缩、字体和缩放。")
         if grounded:
             for key in list(feedback):
+                if proactive and turn in (0, 1):
+                    if turn == 1 and key in supplements:
+                        result = supplements[key]
+                        if result["status"] in ("unavailable", "unstable") and "conflict" not in decisions[key]["issues"]:
+                            stopped[key] = "tool_" + result["status"]
+                            del feedback[key]
+                            continue
+                    # A new parameter or OCR preprocessing can still resolve a stale visual signature.
+                    if turn < rounds:
+                        continue
                 if four and (decisions[key].get("numeric_conflict") or
                              (turn==0 and decisions[key].get("instrument_score"))):
                     continue
@@ -184,10 +239,26 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 if why:
                     stopped[key] = why
                     del feedback[key]
+        if proactive and turn < rounds:
+            for item in items:
+                key = item["id"]
+                if key in feedback:
+                    request = active_tools.plan(item, feedback[key]["issues"], turn+1)
+                    feedback[key] = dict(feedback[key], tool=request["tool"], variant=request["variant"],
+                                         task=feedback[key]["task"]+request["question"])
+        if proactive and turn>=rounds:
+            for key in feedback:
+                stopped[key]="round_limit"
+            feedback={}
         events.append(
             dict(
                 round=turn,
                 checked=list(reads),
+                **(dict(supplement_refs={k:p["ref"] for k,p in supplements.items()},
+                        supplement_status={k:p["status"] for k,p in supplements.items()},
+                        fact_deltas={k:history[k][-1]["fact_delta"] for k in supplements},
+                        resolved_from_unsure={k:history[k][-1]["resolved_from_unsure"] for k in supplements})
+                   if proactive else {}),
                 **({"stopped": stopped} if grounded else {}),
                 pending=list(feedback),
                 conflicts=active,
@@ -217,7 +288,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         decision = decisions[key]
         last = history[key][-1]["review"]
         reason = last["reason"]
-        if grounded and "location" in decision["issues"]:
+        if decision.get("supplement_unstable"):
+            reason = "补测结果随测量条件改变，不作为来源证据。复核原意见为 " + reason
+        elif grounded and "location" in decision["issues"]:
             reason = "OCR 只在目标范围外读到相关文字，不能确认框内存在。模型原判断为 " + reason
         elif decision.get("duplicate_of"):
             reason = f"与 {decision['duplicate_of']} 重复，合并。" + reason
@@ -238,6 +311,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 **(dict(fact_reward=decision["fact_reward"], source_reward=decision["reward"],
                         anomaly_reward=decision["anomaly_reward"],instrument_score=decision["instrument_score"],
                         instrument_vote=decision.get("instrument_vote",False) and decision["status"]=="keep") if four else {}),
+                **(dict(supplements=active_tools.summarize([h["supplement"] for h in history[key] if "supplement" in h]),
+                        supplement_unstable=decision.get("supplement_unstable",False),
+                        supplement_cap=decision.get("supplement_cap")) if proactive else {}),
                 duplicate_of=decision.get("duplicate_of"),
                 **({k: decision[k] for k in ("reliability", "discrimination", "issues")} if grounded else {}),
             )
@@ -245,6 +321,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
     log = dict(
         settings=dict(
             max_feedback_rounds=rounds,
+            **({"purification_mode": "active" if proactive else "standard"} if four else {}),
             threshold=reliability_tool.MIN_RELIABILITY,
             duplicate_penalty=reliability_tool.DUPLICATE_PENALTY,
             refutation_penalty=reliability_tool.REFUTATION_PENALTY,

@@ -39,7 +39,7 @@ python batch_detect.py "images" --backend local --decision enhanced --policy ren
 - **重跑**时可以换一个输出目录，或加 `--fresh` 保留旧断点并从头执行。模型权重或工具环境在同一路径下发生改变时也应重新运行。
 - **强制二选一**可选加 `--binary`，结果单列在 binary_label 和 binary_basis。主裁决 label 和弃判记录保留。不同设置请使用不同输出目录。
 - **故障排查**先查看 summary.csv 的 status 和 error。出现失败时批次继续，结束后返回非零退出码。重启批次时汇总表会根据已完成报告逐行重建。
-- **自净化**默认先核验第 0 轮，再对存疑项最多反馈两轮。增强裁决可为关键冲突追加第 3 轮。没有待查项或复核没有新信息时提前结束。
+- [主动补证自净化 V4](active-purification.md) 默认先核验第 0 轮，再对存疑项最多反馈两轮。增强裁决可为关键冲突追加第 3 轮。没有待查项或复核没有新信息时提前结束。
 
 ## 四个 Agent 如何分工
 

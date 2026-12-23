@@ -186,7 +186,9 @@ def panel(candidates, reviews, log, premises=None):
             reason=None,
         )
         records.append(record)
-        if (premises or {}).get(key, {}).get("result") == "explains":
+        if row.get("supplement_unstable"):
+            record["reason"] = "supplement_unstable"
+        elif (premises or {}).get(key, {}).get("result") == "explains":
             record["reason"] = "explained"
         elif row["status"] == "drop" or set(row["issues"]) & {"conflict", "location"}:
             record["reason"] = "excluded"

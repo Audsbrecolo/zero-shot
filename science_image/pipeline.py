@@ -283,7 +283,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                     if comparison and "adaptive" in decision_log:
                         comparison["basis"] = "measurement_screen"
                         comparison["explanation"] += " 局部意见与总体测量分开记录，仅供强制二分类对照。"
-                    context = [r for r in panel["records"] if r["reason"] not in ("excluded","contested","explained","duplicate","contradicted")]
+                    context = [r for r in panel["records"] if r["reason"] not in ("excluded","contested","explained","duplicate","contradicted","supplement_unstable")]
                     support = dict(verified=support, measurements=context,
                                    limits="只比较可核查的事实。测量不等于来源。不要根据研究主题、排版规范或图中出现大模型推断来源。")
                 if comparison is None:

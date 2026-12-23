@@ -3,7 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 archive=${RUN125_ZIP:-"$PWD/run125.zip"}
-out=${RENDER_OUT:-"$PWD/results/render125_v3"}
+export RENDER_PURIFICATION=${RENDER_PURIFICATION:-active}
+case "$RENDER_PURIFICATION" in
+    active) default_out="$PWD/results/render125_v4" ;;
+    standard) default_out="$PWD/results/render125_v4_standard" ;;
+    *) echo "RENDER_PURIFICATION 仅支持 active 或 standard" >&2; exit 2 ;;
+esac
+out=${RENDER_OUT:-"$default_out"}
 ocr=${RENDER_OCR_PREFIX:-"$HOME/.local/share/zero-shot-ocr"}
 action=${1:-start}
 if [[ ! -f "$archive" ]]; then

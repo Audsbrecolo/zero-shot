@@ -43,10 +43,14 @@ def build_items(candidates, reviews, cards, panel, checks):
         kind = check.get("kind", "observation")
         value = check.get("score")
         verified = replication(check, checks.get(kind))
+        if verified and review.get("supplement_cap") is not None:
+            verified = min(abs(verified), review["supplement_cap"]) * (1 if verified>0 else -1)
         group = card.get("group", "G_" + measurement.get("group", key))
         weight = 0.0
         why = "context"
-        if measurement and not measurement["reason"] and value:
+        if review.get("supplement_unstable"):
+            why = "supplement_unstable"
+        elif measurement and not measurement["reason"] and value:
             if kind == "edge":
                 why = "edge_auxiliary"
             elif not verified:
@@ -82,6 +86,7 @@ def build_items(candidates, reviews, cards, panel, checks):
             finding=entry["finding"][:450],
             alternative=entry["alternative"][:200],
             numeric=check,
+            **({"supplements":review["supplements"]} if review.get("supplements") else {}),
             status=review["status"],
             review=review["reason"][:240],
             fact_reward=review["fact_reward"],
@@ -225,7 +230,10 @@ def adjudicate(views, candidates, reviews, log, ask, options, cards, audit, chec
         payload = dict(
             records=subset, plan=state.get("plan"), context=state.get("context", []), recheck=checks
         )
-        return ask(stage, JUDGE + pack(payload), images, lambda obj: validate(obj, subset))
+        instructions = JUDGE
+        if any(r.get("supplements") for r in subset.values()):
+            instructions += "supplements 为同一证据的补测。检查是否推翻原观察，不增加独立票数。仅定位文字不能确认制作来源。"
+        return ask(stage, instructions + pack(payload), images, lambda obj: validate(obj, subset))
 
     try:
         result = decide("主动来源裁决", visible)

@@ -15,6 +15,11 @@ def records(report):
     for role,name in report["agent_names"].items():
         yield dict(record_type="agent", role=role, agent=name, checked=report["inspections"][role],
                    ids=[e["id"] for e in report["candidates"] if e["role"]==role])
+    for history in log["history"].values():
+        for entry in history:
+            if "supplement" in entry:
+                yield dict(record_type="purification_tool", **entry["supplement"],
+                           fact_delta=entry["fact_delta"], resolved_from_unsure=entry["resolved_from_unsure"])
     for event in log["rounds"]:
         yield dict(record_type="purification_round", **event)
     if "adaptive" in report["decision"]:

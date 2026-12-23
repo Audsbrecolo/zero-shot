@@ -68,10 +68,10 @@ def _fixed_pool(scores):
     }
 
 
-def _repeat(g, records):
+def _repeat(g, records, *, threshold=160):
     """One nearest neighbour per eligible component. Reciprocal matches stay in Q10."""
     _, mask, stats, _ = cv2.connectedComponentsWithStats(
-        (g < 160).astype(np.uint8), connectivity=8
+        (g < threshold).astype(np.uint8), connectivity=8
     )
     ids = np.arange(1, len(stats))
     x, y, w, h, area = stats[1:].T
@@ -95,7 +95,7 @@ def _repeat(g, records):
         crop = mask[y : y + h, x : x + w] == i
         # Grayscale in and around the component. Reject strong neighbouring strokes.
         region = 255 - g[y : y + h, x : x + w]
-        v = np.where(crop | (region < 96), region, 0)
+        v = np.where(crop | (region < 256 - threshold), region, 0)
         patches.append(
             cv2.resize(v, (16, 16), interpolation=cv2.INTER_LINEAR).flatten()
         )

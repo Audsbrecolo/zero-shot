@@ -33,6 +33,9 @@ def measurement_panel(records, reviews, log):
         row["visual_filter"] = reason
         if not score or kind not in ("repeat", "edge", "bar_count"):
             continue
+        if review.get("supplement_unstable"):
+            row["reason"] = "supplement_unstable"
+            continue
         if row["origin"] in seen or review.get("duplicate_of"):
             row["reason"] = "duplicate"
             continue

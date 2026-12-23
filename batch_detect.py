@@ -49,6 +49,9 @@ def main():
     parser.add_argument("--purify", action="store_true")
     parser.add_argument("--binary", action="store_true", help="另存二选一结果，保留主裁决及弃判")
     parser.add_argument("--feedback-rounds", type=int, choices=(0, 1, 2), default=2)
+    parser.add_argument("--purification-mode", choices=("active", "standard"),
+                        default=os.environ.get("RENDER_PURIFICATION", "active"),
+                        help="render_four 使用主动补证或旧版反馈对照")
     parser.add_argument("--render-judge", choices=("adaptive","strict"), default="adaptive",
                         help="render_four 二分类使用主动裁决或旧门槛对照")
     parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
@@ -57,6 +60,8 @@ def main():
     policy.add_policy(parser)
     checkpoints.add_arguments(parser)
     args = parser.parse_args()
+    if args.purification_mode not in ("active", "standard"):
+        parser.error("RENDER_PURIFICATION 仅支持 active 或 standard")
     try:
         args.policy = policy.resolve(args)
     except ValueError as exc:
@@ -78,7 +83,7 @@ def main():
     settings = [str(root), args.backend, args.model, args.base_url, args.profile,
                 enhanced, args.purify, args.feedback_rounds, args.policy, tools]
     if args.policy == "render_four":
-        settings.append(args.render_judge)
+        settings.extend([args.render_judge, args.purification_mode])
     if args.binary:
         settings.append("binary")
     batch_id = checkpoints.digest(settings)[:16]
@@ -94,7 +99,9 @@ def main():
                         "instrument_score", "instrument_groups", "primary_tool_votes", "decision_outcome",
                         "format_degraded", "purification_rounds", "checkpoint_dir",
                         "image_sha256", "judge_eligible", "render_judge", "judge_level", "judge_score", "judge_reward", "judge_failed",
-                        "judge_focus", "previous_screen", "judge_proposal"]
+                        "judge_focus", "previous_screen", "judge_proposal", "purification_mode",
+                        "supplement_calls", "supplement_confirmed", "supplement_unstable", "supplement_missing",
+                        "supplement_located", "supplement_measured", "feedback_resolved"]
         if args.binary:
             columns += ["binary_label", "binary_basis"]
         writer = csv.DictWriter(file, fieldnames=columns)
@@ -115,7 +122,7 @@ def main():
                         model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
                     report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
                                  checkpoint=checkpoint, binary=args.binary, purify=args.purify, feedback_rounds=args.feedback_rounds,
-                                 decision_options=DecisionOptions(render_judge=args.render_judge) if enhanced else None, policy=args.policy, **tools)
+                                 decision_options=DecisionOptions(render_judge=args.render_judge, purification_mode=args.purification_mode) if enhanced else None, policy=args.policy, **tools)
                 else:
                     print("  已完成，跳过推理。", flush=True)
                 verdict = report["verdict"]
@@ -126,6 +133,13 @@ def main():
                     audit = report["decision"]
                     panel = audit["instruments"]
                     state = audit.get("adaptive", {})
+                    turns = report["purification"]["rounds"]
+                    stats = Counter(s for t in turns for s in t.get("supplement_status", {}).values())
+                    row.update(purification_mode=args.purification_mode, supplement_calls=sum(stats.values()),
+                               supplement_confirmed=stats["confirmed"], supplement_unstable=stats["unstable"],
+                               supplement_missing=stats["unavailable"]+stats["inconclusive"],
+                               supplement_located=stats["located"], supplement_measured=stats["measured"],
+                               feedback_resolved=sum(sum(t.get("resolved_from_unsure", {}).values()) for t in turns))
                     row.update(image_sha256=report["image"]["sha256"],
                                judge_eligible=len(state.get("eligible_ids", [])) if state else None,
                                render_judge=args.render_judge, judge_level=state.get("level"),

@@ -1,5 +1,7 @@
 # 在 A800 上重跑 125 张科学图像
 
+默认使用[主动补证自净化 V4](active-purification.md)。查看该文档了解标准反馈对照、补证状态和配对评估方法。
+
 目标分支为 `scitifical_image`，入口仍为 `render_four`。使用上一次的 `run125.zip` 原图包。仓库不包含这批输入、模型权重或服务器日志。先确认自己处于原克隆目录，`git pull --ff-only` 遇到冲突时会停止，不要重置本地工作。
 
 ```bash
@@ -14,7 +16,7 @@ bash run_a800.sh setup && bash run_a800.sh check && bash run_a800.sh start
 
 - `setup` 先检查 Tesseract、eng 语言包和实际 PNG 识别调用。缺失时用 conda-forge 将 Tesseract 安装到用户独立环境 `~/.local/share/zero-shot-ocr`，不替换推理环境的 Python。需要相应下载权限。已有系统 OCR 的机器无需安装。没有 conda 时可加载集群的 Tesseract 模块，也可用 `RENDER_OCR_PREFIX` 指定已有的独立安装前缀。可用 `TESSDATA_PREFIX` 指向含 eng.traineddata 的目录。
 - `check` 校验原包清单及图片摘要，准备 63 和 62 张两组输入，检查依赖和 CUDA，运行不加载大模型的回归测试。它不会进行推理。
-- `start` 再检查输入和运行环境，在后台启动原来的分组程序，最多使用两张可见 GPU。默认输出目录是 `results/render125_v3`，保留旧的 `results/render125` 和 `results/render125_v2`。不要在命令外再套 nohup 或重复提交。启动 PID 仅表示已提交，实际状态以日志为准。
+- `start` 再检查输入和运行环境，在后台启动原来的分组程序，最多使用两张可见 GPU。默认输出目录是 `results/render125_v4`，保留之前的 V1、V2 和 V3 目录。不要在命令外再套 nohup 或重复提交。启动 PID 仅表示已提交，实际状态以日志为准。
 - 如果只能在无 OCR 环境做消融，可显式使用 `ALLOW_NO_OCR=1 RENDER_OUT="$PWD/results/render125_without_ocr" bash run_a800.sh start`。文字证据可能缺失，请分开统计。不要把它当成有 OCR 的正式结果。
 
 ## 进度与续跑
@@ -22,14 +24,14 @@ bash run_a800.sh setup && bash run_a800.sh check && bash run_a800.sh start
 ```bash
 cd ~/zero-shot-new
 bash run_a800.sh status
-tail -n 20 results/render125_v3/part{0,1}.log
+tail -n 20 results/render125_v4/part{0,1}.log
 ```
 
 同一输出目录使用文件锁。正常中断且没有进程后，在相同环境重新执行 `bash run_a800.sh start`。代码、模型标识、参数和 OCR 环境标识都参与断点校验。重启时分组汇总表按已保存报告逐行重建，短时间内计数可能降低。旧代码的断点不会作为新版结论复用。权重或工具内容在同一路径被替换时也应改用新的 `RENDER_OUT`。
 
 ## 区分主裁决与强制二分类
 
-先看 `results/render125_v3/metrics.csv` 和 `summary.csv`。主裁决可弃判，报告 decided、uncertain、errors 和 accuracy_decided。区分分组中的 all_ai、all_real。binary_accuracy_completed 只统计已完成图。主裁决全弃判时准确率无分母。
+先看 `results/render125_v4/metrics.csv` 和 `summary.csv`。主裁决可弃判，报告 decided、uncertain、errors 和 accuracy_decided。区分分组中的 all_ai、all_real。binary_accuracy_completed 只统计已完成图。主裁决全弃判时准确率无分母。
 
 | summary.csv 新字段 | 用法 |
 | --- | --- |
@@ -40,6 +42,7 @@ tail -n 20 results/render125_v3/part{0,1}.log
 | judge_failed、judge_reward | 未通过的定案条件及检查通过比例。缺少有效审查时分数留空 |
 | decision_outcome | 主裁决接受、证据不足、冲突、复核失败等原因 |
 | format_degraded | 为 1 时检查 format_notes 及 rejected 目录。允许继续的格式缺失也会被记录 |
+| purification_mode、supplement_calls、feedback_resolved | 自净化类型、主动补测次数、补测反馈中脱离存疑的次数 |
 | purification_rounds | 已执行的复核轮数。第 0 轮为初审，最多追加两轮反馈，关键冲突可定向复查 |
 | checkpoint_dir | 相对各自 part0 或 part1 的检查点路径。合并表中 report 与 evidence_file 则相对总输出目录 |
 | binary_basis | primary 沿用主裁决。measurement_screen 在主裁决弃判后单独按工具分二选一。context_after_abstention 给模型提供工具上下文。forced_after_abstention 表示缺少可用工具上下文 |
@@ -64,7 +67,7 @@ tail -n 20 results/render125_v3/part{0,1}.log
 python - <<'PY'
 import json
 from pathlib import Path
-p = Path("results/render125_v3/part0/reports/022.png.json")
+p = Path("results/render125_v4/part0/reports/022.png.json")
 r = json.loads(p.read_text(encoding="utf-8"))
 print(r["verdict"], r["binary_comparison"])
 print(r["decision"]["adaptive"].get("fusion"), r["decision"]["reward"])
@@ -78,7 +81,7 @@ PY
 用旧输出目录或本次原始实验 ZIP 复算初始工具信号，无需 GPU。先逐图固定预测，最后读取汇总表真值。这里不执行视觉复核、相关性合并、冲突排除或最终裁决，故应与端到端结果分开报告。可选 CSV 文件需要使用新文件名。
 
 ```bash
-python replay_render_tools.py results/render125_v3 --compare --csv results/compare_v3.csv
+python replay_render_tools.py results/render125_v4 --compare --csv results/compare_v4.csv
 ```
 
 加 `--compare` 后会读取已经完成的主裁决与二选一，在同一批图上分别统计纠正、改错、转弃判和补判。按真实、AI、总体分别输出。CSV 可按 judge_level 筛出单组初筛、多组佐证和强证据。缺少输出单独列出。
