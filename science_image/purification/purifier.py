@@ -179,6 +179,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                         effective.update(direction="neutral")
                 if proactive:
                     active_tools.apply(proofs[key], assessed, effective)
+                    assessed.update(active_tools.diagnostics(reads[key], proofs[key]))
                 history[key].append(
                     dict(
                         round=turn,
@@ -268,6 +269,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 pending=list(feedback),
                 conflicts=active,
                 decisions={k: v["status"] for k, v in decisions.items()},
+                **(dict(stability_rewards={k:d["stability_reward"] for k,d in decisions.items()},
+                        comparability_rewards={k:d["comparability_reward"] for k,d in decisions.items()})
+                   if proactive else {}),
                 **(dict(fact_rewards={k:d["fact_reward"] for k,d in decisions.items()},
                         anomaly_rewards={k:d["anomaly_reward"] for k,d in decisions.items()},
                         instrument_scores={k:d["instrument_score"] for k,d in decisions.items()},
@@ -322,6 +326,10 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 **(dict(supplements=active_tools.summarize([h["supplement"] for h in history[key] if "supplement" in h]),
                         supplement_unstable=decision.get("supplement_unstable",False),
                         supplement_change=decision.get("supplement_change"),
+                        visual_status=decision["visual_status"],
+                        measurement_status=decision["measurement_status"],
+                        stability_reward=decision["stability_reward"],
+                        comparability_reward=decision["comparability_reward"],
                         supplement_cap=decision.get("supplement_cap")) if proactive else {}),
                 duplicate_of=decision.get("duplicate_of"),
                 **({k: decision[k] for k in ("reliability", "discrimination", "issues")} if grounded else {}),

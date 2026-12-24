@@ -313,6 +313,30 @@ def apply(proofs, assessment, effective):
         )
 
 
+def diagnostics(reading, proofs):
+    """Descriptive checks only. Never turn missing data or an OCR hit into a vote."""
+    checks = [p["status"] for p in proofs if p["status"] in ("confirmed", "neutral", "unstable")]
+    if not checks:
+        state = "untested" if not proofs else "unverified"
+    elif "unstable" in checks:
+        state = "unstable"
+    elif "neutral" in checks:
+        state = "neutral"
+    else:
+        state = "confirmed"
+    if reading.get("unavailable"):
+        visual = "unavailable"
+    else:
+        visual = "visible" if reading["visible"] else "unreadable"
+    comparable = reading.get("comparability") if visual == "visible" else None
+    return dict(
+        visual_status=visual,
+        measurement_status=state,
+        stability_reward=round(checks.count("confirmed") / len(checks), 4) if checks else None,
+        comparability_reward={"valid": 1.0, "invalid": 0.0}.get(comparable),
+    )
+
+
 def summarize(proofs):
     return [
         {

@@ -50,7 +50,7 @@ def crop_sheet(items, views, turn, *, compact=False, magnify=()):
     return contact_sheet(crops, side=448, labels="rendering" not in views.info)
 
 
-def readings(data, ids, *, deduplicate=False):
+def readings(data, ids, *, deduplicate=False, paired=()):
     rows = data.get("readings") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("readings 必须是数组。")
@@ -74,6 +74,12 @@ def readings(data, ids, *, deduplicate=False):
             continue
         originals[key] = row
         result[key] = dict(visible=row["visible"], reading=row["reading"].strip())
+        if key in paired:
+            # Compatibility: a missing/invalid optional field cannot certify a pair.
+            value = row.get("comparability")
+            result[key]["comparability"] = (
+                value if row["visible"] and value in ("valid", "invalid") else "unclear"
+            )
     if set(result) != set(ids):
         raise ValueError("缺少复查 ID。")
     return result

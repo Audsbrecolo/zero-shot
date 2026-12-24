@@ -157,6 +157,23 @@ class Feedback(unittest.TestCase):
         self.assertEqual(sum(e["record_type"] == "purification_tool" for e in records(report)), 1)
         self.assertEqual(self.pipeline(Model([]))["purification"], report["purification"])
 
+    def test_active_read_recovery_and_separate_diagnostics(self):
+        read = dict(id="E1", visible=True, reading="两格均为方框", comparability="valid")
+        m = Model(preamble()[:-1] + [
+            dict(readings=[read, read.copy()]), dict(reviews=[checked("E1", "repeat")]),
+            preamble()[-1], answer(), answer(),
+        ])
+        with patch.object(tools, "render_test", return_value=dict(status="confirmed", score=0.042)):
+            report = self.pipeline(m)
+        event = report["purification"]["history"]["E1"][-1]
+        self.assertEqual(event["reading"]["duplicates_removed"], 1)
+        self.assertEqual(report["purification"]["rounds"][-1]["stability_rewards"]["E1"], 1.0)
+        for record in (report["reviews"][0], report["decision"]["adaptive"]["items"]["E1"]):
+            self.assertEqual(record["visual_status"], "visible")
+            self.assertEqual(record["comparability_reward"], 1.0)
+            self.assertEqual(record["measurement_status"], "confirmed")
+        self.assertEqual(report["decision"]["adaptive"]["fusion"]["score"], 0.042)
+
     def test_sign_change_vetoes_the_primary_and_the_forced_screen(self):
         alt = answer(
             label="uncertain", evidence_ids=[], comparability="unclear", alternative_strength="unclear"

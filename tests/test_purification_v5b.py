@@ -78,3 +78,28 @@ class Remeasurement(unittest.TestCase):
         item["numeric"]["score"] = 0.1
         self.assertEqual(tools.plan(item, ["location"], 1)["tool"], "repeat")
         self.assertIn("正常解释", tools.plan(item, ["alternative"], 2)["question"])
+
+
+class Diagnostics(unittest.TestCase):
+    def test_missing_visual_does_not_erase_stable_measurement(self):
+        summary = tools.diagnostics(dict(visible=False, unavailable=True), [dict(status="confirmed")])
+        self.assertEqual(summary["visual_status"], "unavailable")
+        self.assertEqual(summary["measurement_status"], "confirmed")
+        self.assertEqual(summary["stability_reward"], 1.0)
+        self.assertIsNone(summary["comparability_reward"])
+        self.assertIsNone(tools.diagnostics(dict(visible=True), [dict(status="located")])["stability_reward"])
+
+    def test_direct_comparison_is_required_and_not_a_vote(self):
+        row = dict(id="E1", visible=True, reading="比对两格")
+        proofs = [dict(status="confirmed"), dict(status="neutral"), dict(status="inconclusive")]
+        for comparison, expected in (("valid", 1.0), ("invalid", 0.0), ("unclear", None), (None, None)):
+            data = dict(readings=[dict(row, comparability=comparison)])
+            read = readings(data, ["E1"], paired=["E1"])["E1"]
+            summary = tools.diagnostics(read, proofs)
+            self.assertEqual(summary["comparability_reward"], expected)
+            self.assertEqual(summary["measurement_status"], "neutral")
+            self.assertEqual(summary["stability_reward"], 0.5)
+            self.assertNotIn("direction", summary)
+            self.assertNotIn("comparability", readings(data, ["E1"])["E1"])
+        row.update(visible=False, comparability="valid")
+        self.assertEqual(readings(dict(readings=[row]), ["E1"], paired=["E1"])["E1"]["comparability"], "unclear")

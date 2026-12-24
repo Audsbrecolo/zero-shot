@@ -107,6 +107,10 @@ def build_items(candidates, reviews, cards, panel, checks):
             review=review["reason"][:240],
             fact_reward=review["fact_reward"],
             source_reward=review["source_reward"],
+            **{name: review[name] for name in (
+                "visual_status", "measurement_status", "stability_reward", "comparability_reward",
+                "supplement_change",
+            ) if name in review},
             raw=value,
             retested=verified,
             weight=round(weight, 8),
