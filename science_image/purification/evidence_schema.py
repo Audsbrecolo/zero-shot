@@ -48,14 +48,15 @@ def crop_sheet(items, views, turn, *, compact=False):
     return contact_sheet(crops, side=448, labels="rendering" not in views.info)
 
 
-def readings(data, ids):
+def readings(data, ids, *, deduplicate=False):
     rows = data.get("readings") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("readings 必须是数组。")
     result = {}
+    originals = {}
     for row in rows:
         key = row.get("id") if isinstance(row, dict) else None
-        if not isinstance(key, str) or key not in ids or key in result:
+        if not isinstance(key, str) or key not in ids:
             raise ValueError("每个复查 ID 必须只出现一次。")
         if (
             type(row.get("visible")) is not bool
@@ -63,6 +64,13 @@ def readings(data, ids):
             or not row["reading"].strip()
         ):
             raise ValueError("需返回 visible 布尔值和非空 reading。")
+        if key in result:
+            # Validate every copy first. In particular, True == 1 in Python.
+            if not deduplicate or row != originals[key]:
+                raise ValueError(f"{key} 重复或读数不一致。请逐框核对后合并为一条读数。")
+            result[key]["duplicates_removed"] = result[key].get("duplicates_removed", 0) + 1
+            continue
+        originals[key] = row
         result[key] = dict(visible=row["visible"], reading=row["reading"].strip())
     if set(result) != set(ids):
         raise ValueError("缺少复查 ID。")

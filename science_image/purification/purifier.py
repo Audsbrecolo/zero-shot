@@ -89,7 +89,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 stage = f"裁决定向复查 {role}.{i}" if turn == 3 else f"独立复查 {turn}.{role}.{i}"
                 def read_subset(subset):
                     label = stage if subset is part else stage + "/" + "-".join(e["id"] for e in subset)
-                    return blind_read(views, subset, role, ask, label, turn, feedback, isolated=grounded)
+                    return blind_read(views, subset, role, ask, label, turn, feedback, isolated=grounded, active=proactive)
                 reads.update(recovery.split_or_mark(part, read_subset, recovery.missing_reading) if four else read_subset(part))
             # In active feedback re-use the original facts and only remeasure the requested targets.
             if supplements:
