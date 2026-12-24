@@ -108,7 +108,7 @@ def build_items(candidates, reviews, cards, panel, checks):
             fact_reward=review["fact_reward"],
             source_reward=review["source_reward"],
             **{name: review[name] for name in (
-                "visual_status", "measurement_status", "stability_reward", "comparability_reward",
+                "fact_tier", "alternative_status", "visual_status", "measurement_status", "stability_reward", "comparability_reward",
                 "supplement_change",
             ) if name in review},
             raw=value,
@@ -251,6 +251,9 @@ def adjudicate(views, candidates, reviews, log, ask, options, cards, audit, chec
             records=subset, plan=state.get("plan"), context=state.get("context", []), recheck=checks
         )
         instructions = JUDGE
+        if any("fact_tier" in r for r in subset.values()):
+            instructions += ("fact_tier 只表示观察事实的可靠程度。strong 也不代表来源明确。"
+                             "context 和中性观察只供解释，不得投票。独立复测的整图统计按 eligible 判断。")
         if any(r.get("supplements") for r in subset.values()):
             instructions += "supplements 为同一证据的补测。检查是否推翻原观察，不增加独立票数。仅定位文字不能确认制作来源。"
         return ask(stage, instructions + pack(payload), images, lambda obj: validate(obj, subset))

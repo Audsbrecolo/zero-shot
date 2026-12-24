@@ -132,6 +132,8 @@ def assess(item, decision, effective, reading, *, allow_vote):
         decision["fact_reward"] = 0.0
         decision["status"] = "unsure"
         decision["issues"] = list(dict.fromkeys(decision["issues"] + ["numeric"]))
+    if decision.get("fact_tier") == "context":
+        return
     if not allow_vote or not score or decision["status"] != "keep" or not reading["visible"]:
         return
     # na may support a provisional weak direction, never a conclusive source.
@@ -188,6 +190,8 @@ def panel(candidates, reviews, log, premises=None):
         records.append(record)
         if row.get("supplement_unstable"):
             record["reason"] = "supplement_unstable"
+        elif row.get("fact_tier") == "context" or row.get("alternative_status") == "explains":
+            record["reason"] = "context_only"
         elif (premises or {}).get(key, {}).get("result") == "explains":
             record["reason"] = "explained"
         elif row["status"] == "drop" or set(row["issues"]) & {"conflict", "location"}:

@@ -33,6 +33,9 @@ def measurement_panel(records, reviews, log):
         row["visual_filter"] = reason
         if not score or kind not in ("repeat", "edge", "bar_count"):
             continue
+        # A retained contextual fact must not re-enter through the numeric screen.
+        if reason == "context_only":
+            continue
         if review.get("supplement_unstable"):
             row["reason"] = "supplement_unstable"
             continue

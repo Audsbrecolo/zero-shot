@@ -116,7 +116,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                     row["text_position"] = {k: v["status"] for k, v in round_positions[e["id"]].items()}
                     if proactive and proofs[e["id"]]:
                         row["supplements"] = [active_tools.visible(p) for p in proofs[e["id"]]]
-            header = verification_prompt(grounded)
+            header = verification_prompt(grounded, graded=proactive)
             if proactive and turn:
                 header += (" supplements 是已绑定本条的补测，说明它有无解决存疑前提。"
                            "confirmed 只表示复测稳定，neutral 表示复测变为无方向，不能当作反证。"
@@ -158,7 +158,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 if grounded:
                     effective, assessed = grounding.evaluate(
                         item, reads[key], instruments.reconcile(item, by_id[key]) if four else by_id[key],
-                        history[key], facts_for_review[key], round_positions[key]
+                        history[key], facts_for_review[key], round_positions[key], graded=proactive
                     )
                 else:
                     effective = by_id[key]
@@ -167,7 +167,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                     # Location, independent visual agreement, direct tool support.
                     # A confirmed measurement can have zero attribution reward.
                     parts = assessed["components"]
-                    score = sum(parts[k] or 0.0 for k in ("localization", "stability", "tool")) / 3
+                    values = [parts[k] for k in ("localization", "stability", "tool")]
+                    score = (reliability_tool.available_mean(values) if proactive
+                             else sum(v or 0.0 for v in values) / 3)
                     assessed["fact_reward"] = 0.0 if assessed["refuted"] else round(score, 4)
                     instruments.assess(item, assessed, effective, reads[key],
                                        allow_vote=resolver is not None and resolver.options.scope=="binary")
@@ -197,11 +199,11 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         evidence_graph.connect(items, history, edges, enhanced=resolver is not None)
         decisions = deepcopy(latest)
         active = evidence_graph.resolve(decisions, edges)
-        if grounded:
-            grounding.finalize(decisions)
         if resolver:
             for key, decision in decisions.items():
                 decision["direction"] = history[key][-1]["review"]["direction"]
+        if grounded:
+            grounding.finalize(decisions)
         for e in pending:
             key = e["id"]
             event = history[key][-1]
@@ -269,7 +271,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 pending=list(feedback),
                 conflicts=active,
                 decisions={k: v["status"] for k, v in decisions.items()},
-                **(dict(stability_rewards={k:d["stability_reward"] for k,d in decisions.items()},
+                **(dict(fact_tiers={k:d["fact_tier"] for k,d in decisions.items()},
+                        stability_rewards={k:d["stability_reward"] for k,d in decisions.items()},
                         comparability_rewards={k:d["comparability_reward"] for k,d in decisions.items()})
                    if proactive else {}),
                 **(dict(fact_rewards={k:d["fact_reward"] for k,d in decisions.items()},
@@ -323,7 +326,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 **(dict(fact_reward=decision["fact_reward"], source_reward=decision["reward"],
                         anomaly_reward=decision["anomaly_reward"],instrument_score=decision["instrument_score"],
                         instrument_vote=decision.get("instrument_vote",False) and decision["status"]=="keep") if four else {}),
-                **(dict(supplements=active_tools.summarize([h["supplement"] for h in history[key] if "supplement" in h]),
+                **(dict(fact_tier=decision["fact_tier"], alternative_status=last["alternative_status"],
+                        supplements=active_tools.summarize([h["supplement"] for h in history[key] if "supplement" in h]),
                         supplement_unstable=decision.get("supplement_unstable",False),
                         supplement_change=decision.get("supplement_change"),
                         visual_status=decision["visual_status"],
@@ -340,6 +344,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             max_feedback_rounds=rounds,
             **({"purification_mode": "active" if proactive else "standard"} if four else {}),
             threshold=reliability_tool.MIN_RELIABILITY,
+            **(dict(scoring="graded_v5c", fact_thresholds=dict(
+                strong=reliability_tool.MIN_RELIABILITY, weak=reliability_tool.MIN_WEAK,
+                context=reliability_tool.MIN_CONTEXT)) if proactive else {}),
             duplicate_penalty=reliability_tool.DUPLICATE_PENALTY,
             refutation_penalty=reliability_tool.REFUTATION_PENALTY,
         ),

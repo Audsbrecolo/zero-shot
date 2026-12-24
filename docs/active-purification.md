@@ -1,6 +1,23 @@
-# 主动补证自净化 V5-B
+# 主动补证自净化 V5-C
 
 `render_four` 在增强裁决下默认使用 `--purification-mode active`。保留四个取证角色、原图和零样本推理。规则在单图内选工具，模型不能指定外部命令。模型权重不更新，不输入文件名、标签、其他图片或标注示例。奖励只记录过程质量。
+
+## V5-C 事实分级
+
+默认的 `active` 模式将观察事实和来源判断分开处理。`standard` 保留原来的提示词、固定分母和 0.75 门槛，供对照使用。报告中的 `purification.settings.scoring` 为 `graded_v5c`，各档下限记录在 `fact_thresholds`。旧字段 `threshold` 仍为 0.75，表示强档下限。
+
+| 可靠性 | `fact_tier` | 通过事实核验后的用途 |
+| --- | --- | --- |
+| ≥ 0.75 | strong | 保留事实，单独判断来源依据 |
+| ≥ 0.50 且 < 0.75 | weak | 保留事实，来源判别力至多为弱 |
+| ≥ 0.30 且 < 0.50 | context | 仅作上下文，来源权重为零 |
+| < 0.30 或核验未通过 | unsure | 存疑，按预算补证 |
+| 明确反证、复核明确剔除、程序标记或重复合并 | drop | 剔除，记录理由 |
+
+- `reliability` 对定位、工具支持、视觉一致性与正常解释检查的可用项取平均。无适用工具和不涉及归因的检查记为 null，实测零分仍计入。正常解释成立时该项为 0，未排除为 0.5，已排除为 1。`fact_reward` 只取前三项可用值的平均，明确反证和数值冲突等仍会归零。
+- 没有适用工具时，要求连续两轮盲读可见且与原观察吻合，当前复核建议保留。第一轮记录 `repeat_read`。如设 `--feedback-rounds 0`，单次纯视觉确认仍存疑。读数不可见、工具矛盾、定位冲突、数值冲突、补测不稳定和证据图冲突仍可阻断保留。
+- `reviews[].status` 沿用 keep、unsure、drop。保留的观察可以是中性的，正常解释成立或未排除时不授予语义来源票。context 档和正常解释已成立的记录也从工具筛选分中排除。其余独立复测的整图统计按原有规则审核。事实等级不能替代来源裁决。
+- 各轮查看 `purification.rounds[].fact_tiers`，最终查看 `reviews[].fact_tier` 和 `decision.adaptive.items` 的 `fact_tier`、`eligible`、`why`、`weight`。统计时分别报告事实保留率、主裁决覆盖率和已判准确率。
 
 ## 一张图如何复核
 
@@ -48,7 +65,7 @@
 ```bash
 cd ~/zero-shot-new
 git pull --ff-only origin scitifical_image
-export RENDER_OUT="$PWD/results/render125_v5b"
+export RENDER_OUT="$PWD/results/render125_v5c"
 export RENDER_PURIFICATION=active
 bash run_a800.sh check && bash run_a800.sh start
 bash run_a800.sh status
@@ -57,7 +74,7 @@ bash run_a800.sh status
 主动实验完成后，再运行标准反馈对照。
 
 ```bash
-export RENDER_OUT="$PWD/results/render125_v5b_standard"
+export RENDER_OUT="$PWD/results/render125_v5c_standard"
 RENDER_PURIFICATION=standard bash run_a800.sh start
 RENDER_PURIFICATION=standard bash run_a800.sh status
 ```
@@ -65,7 +82,7 @@ RENDER_PURIFICATION=standard bash run_a800.sh status
 两组都完成后运行以下命令。程序按图片名配对，核对图片摘要、标签和裁决模式。应固定代码、后端、模型与其余运行设置。缺失及失败单列，分开统计主裁决和二选一。可选 CSV 需要使用新文件名。
 
 ```bash
-python compare_purification.py results/render125_v5b_standard results/render125_v5b --csv results/feedback_delta_v5b.csv
+python compare_purification.py results/render125_v5c_standard results/render125_v5c --csv results/feedback_delta_v5c.csv
 ```
 
-单独与初始工具比较可用 `python replay_render_tools.py results/render125_v5b --compare`。比较时同时报告覆盖率、已判准确率、两类召回和失败数。旧清单离线回放仅检查测量机制，不能替代完整模型实验。用于发现问题的开发集不能证明未知生成器泛化。
+单独与初始工具比较可用 `python replay_render_tools.py results/render125_v5c --compare`。比较时同时报告覆盖率、已判准确率、两类召回和失败数。旧清单离线回放仅检查测量机制，不能替代完整模型实验。用于发现问题的开发集不能证明未知生成器泛化。

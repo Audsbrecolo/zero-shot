@@ -31,6 +31,8 @@ def assess(views, candidates, reviews, log, ask, options, *, instruments_only=Fa
         card.update(
             review_reason=row["reason"], direction=row["direction"], source_ids=row.get("source_ids", [])
         )
+        if "fact_tier" in row:
+            card["fact_tier"] = row["fact_tier"]
         cards[key] = card
         if e["role"] == "generation_trace":
             card.update(

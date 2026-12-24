@@ -3,11 +3,26 @@
 from statistics import mean
 
 MIN_RELIABILITY = 0.75
+MIN_WEAK = 0.50
+MIN_CONTEXT = 0.30
 DUPLICATE_PENALTY = 0.2
 REFUTATION_PENALTY = 0.5
 
 
-def assess(item, reading, review, history, facts):
+def fact_tier(score):
+    if score >= MIN_RELIABILITY:
+        return "strong"
+    if score >= MIN_WEAK:
+        return "weak"
+    return "context" if score >= MIN_CONTEXT else "unsure"
+
+
+def available_mean(parts):
+    # A measured zero is informative. An inapplicable check has no denominator.
+    return mean(v for v in parts if v is not None)
+
+
+def assess(item, reading, review, history, facts, *, graded=False):
     visible = reading["visible"]
     localized = "box1000" in item or item["region"].startswith(("TEXT", "CONNECT", "FOCUS", "GAP"))
     loc = (1.0 if localized else 0.5) if visible else 0.0
@@ -25,9 +40,9 @@ def assess(item, reading, review, history, facts):
     alt = review["alternative_status"]
     scientific = {"ruled_out": 1.0, "unresolved": 0.5, "explains": 0.0, "na": None}[alt]
     parts = dict(localization=loc, tool=tool_score, stability=stability, scientific=scientific)
-    score = mean(v for v in parts.values() if v is not None)
-    # A tool disagreement alone may be a measurement fault. A verified
-    # refutation or a confirmed ordinary explanation overrides the average.
+    score = available_mean(parts.values())
+    # In graded mode a normal explanation affects attribution, not fact validity.
+    # Grounding evaluates the score after verifying locations and references.
     refuted = visible and review["visual"] == "disagree" and usable and tool == "contradicts"
     penalty = REFUTATION_PENALTY if refuted else 0.0
     issues = []
@@ -35,12 +50,12 @@ def assess(item, reading, review, history, facts):
         issues.append("reading")
     if tool in ("contradicts", "unclear") or (tool == "supports" and not usable):
         issues.append("tool")
-    if alt == "unresolved" or (alt == "na" and review["direction"] != "neutral"):
+    if not graded and (alt == "unresolved" or (alt == "na" and review["direction"] != "neutral")):
         issues.append("alternative")
-    if score < MIN_RELIABILITY or review["status"] == "unsure":
+    if (not graded and score < MIN_RELIABILITY) or review["status"] == "unsure":
         issues.append("reliability")
     status = review["status"]
-    if refuted or alt == "explains":
+    if refuted or (not graded and alt == "explains"):
         status = "drop"
     elif status != "drop" and issues:
         status = "unsure"

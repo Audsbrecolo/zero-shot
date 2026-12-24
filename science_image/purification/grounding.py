@@ -3,7 +3,7 @@
 import re
 
 from .evidence_schema import relevance
-from .reliability_tool import MIN_RELIABILITY, assess
+from .reliability_tool import MIN_CONTEXT, MIN_RELIABILITY, assess, available_mean, fact_tier
 
 VERIFY_EXTRA = (
     "\n逐条增加 basis 字段，选 artifact（有局部生成痕迹及同图参照）、"
@@ -52,7 +52,7 @@ def candidates_for(item, facts):
     )) if score >= 0]
 
 
-def evaluate(item, reading, raw, history, facts, positions):
+def evaluate(item, reading, raw, history, facts, positions, *, graded=False):
     """Return effective review and assessment. Never mutate a cached model response."""
     review = dict(raw)
     original = raw["direction"]
@@ -62,7 +62,7 @@ def evaluate(item, reading, raw, history, facts, positions):
         review["direction"] = "neutral"
     if item["role"] == "generation_trace":
         review["direction"] = "neutral"
-    result = assess(item, reading, review, history, facts)
+    result = assess(item, reading, review, history, facts, graded=graded)
     issues, parts = result["issues"], result["components"]
     conflict = any(v["status"] == "outside_only" for v in positions.values())
     refs = review["source_ids"]
@@ -86,17 +86,37 @@ def evaluate(item, reading, raw, history, facts, positions):
         parts["localization"] = 1.0
     precise = parts["localization"] == 1 and not full
     if review["direction"] != "neutral" and not precise and not supported:
-        issues.append("localize")
-    # Fixed denominator. Agreement never fills in missing tool or alternative checks.
+        if graded:
+            review["direction"] = "neutral"
+        else:
+            issues.append("localize")
     parts["localization"] = 0.0 if conflict or full else parts["localization"]
-    parts["tool"] = float(supported)
-    reliability = round(sum(v or 0.0 for v in parts.values()) / 4, 4)
+    parts["tool"] = None if graded and review["tool"] == "na" else float(supported)
+    if graded:
+        reliability = round(available_mean(parts.values()), 4)
+        # A visual observation without a supporting measurement needs two
+        # consecutive independent reads, even if the first one scored 1.0.
+        if review["tool"] == "na" and review["status"] == "keep" and not (
+            history and history[-1]["reading"]["visible"]
+            and history[-1]["review"]["visual"] == "agree"
+            and history[-1]["review"]["status"] != "drop"
+            and not history[-1].get("assessment", {}).get("refuted")
+        ):
+            issues.append("repeat_read")
+    else:
+        reliability = round(sum(v or 0.0 for v in parts.values()) / 4, 4)
     if result["refuted"]:
         reliability = 0.0
-    if reliability < MIN_RELIABILITY and "reliability" not in issues:
+    tier = fact_tier(reliability)
+    threshold = MIN_CONTEXT if graded else MIN_RELIABILITY
+    if reliability < threshold and "reliability" not in issues:
         issues.append("reliability")
     if issues and result["status"] != "drop":
         result["status"] = "unsure"
+    if graded:
+        result["fact_tier"] = tier if result["status"] == "keep" else result["status"]
+        if tier in ("context", "unsure") or result["status"] != "keep":
+            review["direction"] = "neutral"
     # A strong claim needs a measured discrepancy. The final applicability audit
     # may lower this cap. It cannot promote ordinary observations to source votes.
     # A single numerical inconsistency may be a plotting mistake. Only the
@@ -107,7 +127,7 @@ def evaluate(item, reading, raw, history, facts, positions):
     )
     disc = 0.0
     if review["direction"] != "neutral" and result["status"] == "keep":
-        disc = 1.0 if supported and strong and precise else 0.5
+        disc = 1.0 if supported and strong and precise and (not graded or tier == "strong") else 0.5
     result.update(reliability=reliability, discrimination=disc, reward=round(reliability * disc, 4),
                   proposed_direction=original, direction=review["direction"], location_check=positions,
                   matched_sources=matched, origin_fact=item.get("origin_fact"))
@@ -119,6 +139,8 @@ def finalize(decisions):
     for d in decisions.values():
         if d["status"] != "keep":
             d.update(reward=0.0, discrimination=0.0)
+            if "fact_tier" in d:
+                d.update(fact_tier=d["status"], direction="neutral", instrument_vote=False)
 
 
 def stop_reason(events, decision):
