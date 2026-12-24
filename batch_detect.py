@@ -101,7 +101,8 @@ def main():
                         "image_sha256", "judge_eligible", "render_judge", "judge_level", "judge_score", "judge_reward", "judge_failed",
                         "judge_focus", "previous_screen", "judge_proposal", "purification_mode",
                         "supplement_calls", "supplement_confirmed", "supplement_unstable", "supplement_missing",
-                        "supplement_located", "supplement_measured", "feedback_resolved"]
+                        "supplement_located", "supplement_measured", "feedback_resolved",
+                        "supplement_neutral", "supplement_reversed", "blind_deduplicated", "blind_missing"]
         if args.binary:
             columns += ["binary_label", "binary_basis"]
         writer = csv.DictWriter(file, fieldnames=columns)
@@ -135,7 +136,14 @@ def main():
                     state = audit.get("adaptive", {})
                     turns = report["purification"]["rounds"]
                     stats = Counter(s for t in turns for s in t.get("supplement_status", {}).values())
+                    history = report["purification"]["history"]
+                    events = [e for group in history.values() for e in group]
                     row.update(purification_mode=args.purification_mode, supplement_calls=sum(stats.values()),
+                               supplement_neutral=stats["neutral"],
+                               supplement_reversed=sum(p["tool"] in ("repeat", "edge") and p["status"] == "unstable"
+                                                       for e in events if (p := e.get("supplement"))),
+                               blind_deduplicated=sum("duplicates_removed" in e["reading"] for e in events),
+                               blind_missing=sum(bool(e["reading"].get("unavailable")) for e in events),
                                supplement_confirmed=stats["confirmed"], supplement_unstable=stats["unstable"],
                                supplement_missing=stats["unavailable"]+stats["inconclusive"],
                                supplement_located=stats["located"], supplement_measured=stats["measured"],

@@ -34,7 +34,9 @@ def blind_read(views, items, role, ask, stage, turn, feedback, *, isolated=False
                 "visible 布尔值和 reading 字符串。看不清时 visible=false 并说明原因。"
                 "同一个 ID 的多个局部合并为一行。"
             ))
-        sheet = crop_sheet(items, views, 0, compact=True)
+        magnify = {i for i in ids if active and set(feedback.get(i, {}).get("issues", ()))
+                   & {"reading", "localize"}}
+        sheet = crop_sheet(items, views, 0, compact=True, magnify=magnify)
         if active:
             # Shared crops occupy one cell. Number cells in the actual compacted sheet.
             cells = {key: [] for key in ids}

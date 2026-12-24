@@ -14,7 +14,7 @@ from ..generation_trace import (
     patch_statistics_tool,
     trace_reliability_tool,
 )
-from .grounding import QUOTED
+from .grounding import QUOTED, stop_reason
 
 TASKS = {
     "repeat": "复查分割阈值变化后小图形的轮廓和可比性。不能把最近邻等同于同一字符。",
@@ -31,6 +31,15 @@ def plan(item, issues, turn):
     kind = item.get("numeric", {}).get("kind")
     if kind not in TASKS:
         kind = "trace" if item["role"] == "generation_trace" else "ocr"
+    # Preserve signed perturbation tests. Check a misplaced text anchor directly
+    # when there is no directional instrument to remeasure.
+    if "location" in issues and kind != "trace" and not item.get("numeric", {}).get("score"):
+        kind = "ocr"
+    question = TASKS[kind]
+    if "reading" in issues or "localize" in issues:
+        question += "逐格描述可见对象及边界，只依据框内像素。"
+    if "alternative" in issues:
+        question += "指出可检验的正常解释及相应位置，区分观察与推测。"
     # Only controlled variants of the same check are comparable.
     variants = {
         "repeat": (144, 176),
@@ -47,11 +56,43 @@ def plan(item, issues, turn):
         issues=list(issues),
         tool=kind,
         variant=variants[kind][turn - 1],
-        question=TASKS[kind],
+        question=question,
         round=turn,
         origin=item.get("origin_fact"),
         boxes=item["boxes_xyxy"],
     )
+
+
+def render_status(old, score):
+    if score is None:
+        return "inconclusive"
+    if not old:
+        return "measured"
+    if score == 0:
+        return "neutral"
+    return "confirmed" if score * old > 0 else "unstable"
+
+
+def stop_after_first(proof, decision, history):
+    """Skip redundant rereads while retaining conflict and sensitivity checks."""
+    issues = set(decision["issues"])
+    if "conflict" in issues:
+        return None
+    if proof["status"] in ("unavailable", "unstable"):
+        return "tool_" + proof["status"]
+    if decision.get("instrument_score") or issues & {"location", "numeric", "tool", "localize"}:
+        return None
+    if len(history) < 2 or any(
+        e["reading"].get("unavailable") or e["review"].get("unavailable") for e in history
+    ):
+        return None
+    if proof["status"] == "located" and not issues.intersection({"reading", "alternative"}):
+        return "anchor_located"
+    if proof["status"] in ("confirmed", "located", "measured"):
+        if (history[-1]["reading"] == history[-2]["reading"]
+                and stop_reason(history, decision) == "no_new_information"):
+            return "no_new_information"
+    return None
 
 
 def render_test(image, kind, threshold, check):
@@ -71,16 +112,7 @@ def render_test(image, kind, threshold, check):
                 edge_std=float(np.median(samples)) if samples.size else None, edge_count=len(samples)
             )
     score, rule = instruments.contrast(metrics["native"], metrics, check["metric"])
-    old = check.get("score")
-    status = (
-        "inconclusive"
-        if score is None
-        else "measured"
-        if not old
-        else "confirmed"
-        if score * old > 0
-        else "unstable"
-    )
+    status = render_status(check.get("score"), score)
     return dict(status=status, score=score, rule=rule, readings=metrics)
 
 
@@ -256,7 +288,15 @@ def apply(proofs, assessment, effective):
     if not proofs:
         return
     assessment["supplement_refs"] = [p["ref"] for p in proofs]
-    assessment["supplement_unstable"] = any(p["status"] == "unstable" for p in proofs)
+    # Retain the existing exclusion flag consumed by both adjudication paths.
+    # A neutral retest permits one more check, but cannot certify robustness.
+    changes = {p["tool"] for p in proofs if p["status"] == "unstable"}
+    neutral = any(p["status"] == "neutral" for p in proofs)
+    assessment["supplement_unstable"] = bool(changes or neutral)
+    if changes:
+        assessment["supplement_change"] = "reversed" if changes & {"repeat", "edge"} else "changed"
+    elif neutral:
+        assessment["supplement_change"] = "neutral"
     scores = [p["score"] for p in proofs if p["status"] == "confirmed" and p.get("score")]
     assessment["supplement_cap"] = min(map(abs, scores)) if scores else None
     if assessment["supplement_unstable"]:

@@ -19,7 +19,7 @@ def boxes_for(item, views):
     ]
 
 
-def crop_sheet(items, views, turn, *, compact=False):
+def crop_sheet(items, views, turn, *, compact=False, magnify=()):
     crops, seen = [], {}
     for item in items:
         for n, (a, b, c, d) in enumerate(boxes_for(item, views), 1):
@@ -40,7 +40,9 @@ def crop_sheet(items, views, turn, *, compact=False):
                 seen[rect] = len(crops)
             patch = views.image.crop(rect)
             if compact and max(patch.size) < 112:
-                scale = min(8, 112 // max(patch.size))
+                # Preserve crop bounds and original pixels during targeted rereads.
+                larger = item["id"] in magnify
+                scale = min(16 if larger else 8, (224 if larger else 112) // max(patch.size))
                 patch = patch.resize((patch.width * scale, patch.height * scale), resample=0)
             patch.thumbnail((448, 448))
             label = item["id"] if compact else f"{item['id']} / {n}"

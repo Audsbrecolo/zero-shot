@@ -119,7 +119,8 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
             header = verification_prompt(grounded)
             if proactive and turn:
                 header += (" supplements 是已绑定本条的补测，说明它有无解决存疑前提。"
-                           "confirmed 只表示复测稳定，unstable 表示对测量条件敏感。"
+                           "confirmed 只表示复测稳定，neutral 表示复测变为无方向，不能当作反证。"
+                           "unstable 表示方向反转或局部测量发生变化。"
                            "OCR 仅核对框内文字。缺测、噪声或浅色笔画不得单独归因。"
                            "source_ids 仍只填工具记录表里的 ID，补测由程序自动关联。")
             if four and turn:
@@ -225,8 +226,9 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 if proactive and turn in (0, 1):
                     if turn == 1 and key in supplements:
                         result = supplements[key]
-                        if result["status"] in ("unavailable", "unstable") and "conflict" not in decisions[key]["issues"]:
-                            stopped[key] = "tool_" + result["status"]
+                        why = active_tools.stop_after_first(result, decisions[key], history[key])
+                        if why:
+                            stopped[key] = why
                             del feedback[key]
                             continue
                     # A new parameter or OCR preprocessing can still resolve a stale visual signature.
@@ -245,7 +247,10 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                 if key in feedback:
                     request = active_tools.plan(item, feedback[key]["issues"], turn+1)
                     feedback[key] = dict(feedback[key], tool=request["tool"], variant=request["variant"],
-                                         task=feedback[key]["task"]+request["question"])
+                                         task=request["question"] + "".join(
+                                             feedback_controller.HINTS[i] for i in request["issues"]
+                                             if i not in ("reading", "alternative", "reliability", "localize")
+                                         ))
         if proactive and turn>=rounds:
             for key in feedback:
                 stopped[key]="round_limit"
@@ -289,7 +294,10 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
         last = history[key][-1]["review"]
         reason = last["reason"]
         if decision.get("supplement_unstable"):
-            reason = "补测结果随测量条件改变，不作为来源证据。复核原意见为 " + reason
+            change = decision["supplement_change"]
+            why = {"neutral": "补测变为无方向，未证实方向反转", "reversed": "补测方向反转",
+                   "changed": "补测结果随测量条件改变"}[change]
+            reason = why + "，不作为来源证据。复核原意见为 " + reason
         elif grounded and "location" in decision["issues"]:
             reason = "OCR 只在目标范围外读到相关文字，不能确认框内存在。模型原判断为 " + reason
         elif decision.get("duplicate_of"):
@@ -313,6 +321,7 @@ def purify(views, candidates, ask, review, rounds, *, resolver=None, checkpoint=
                         instrument_vote=decision.get("instrument_vote",False) and decision["status"]=="keep") if four else {}),
                 **(dict(supplements=active_tools.summarize([h["supplement"] for h in history[key] if "supplement" in h]),
                         supplement_unstable=decision.get("supplement_unstable",False),
+                        supplement_change=decision.get("supplement_change"),
                         supplement_cap=decision.get("supplement_cap")) if proactive else {}),
                 duplicate_of=decision.get("duplicate_of"),
                 **({k: decision[k] for k in ("reliability", "discrimination", "issues")} if grounded else {}),
