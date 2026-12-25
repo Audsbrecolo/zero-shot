@@ -305,6 +305,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if four:
             result["format_degraded"] = bool(format_notes)
             result["policy"] = policy
+            result["skill_version"] = render_four.SKILL_VERSION
             result["agent_names"] = {role: spec[0] for role, spec in roles.items()}
         if checkpoint:
             checkpoint.complete(result)
@@ -352,6 +353,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 inspections[role] = {"status": "skipped", "reason": route["reason"]}
         roles = {role: roles[role] for role in route["roles"]}
     make_prompt = inspection.prompt if grounded else expert_prompt
+    if four:
+        make_prompt = render_four.prompt
     for role, (name, task, extra) in roles.items():
         if four and role == "generation_trace":
             saved = checkpoint.restore("generation_trace") if checkpoint else None
@@ -493,10 +496,11 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             seeds.extend(probes.leads(probe, role, all_matches=four))
             # Only bound the discovery prompt. Every seed below gets an ID and verification.
             if four:
-                prompt += " 每页最多两条，额外线索通过 has_more 分页，图例与分组数值由程序计算。"
-            prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
-                       "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
-                       + pack([e["finding"] for e in (seeds[:12] if four else seeds)]))
+                prompt += render_four.discovery_contract(role, seeds)
+            else:
+                prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
+                           "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
+                           + pack([e["finding"] for e in seeds]))
         inspections[role], result = collect(
             ask, name, prompt, images, role if paper else None, regions,
             measured_observation if tool_first else observation,
