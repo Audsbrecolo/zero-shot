@@ -8,8 +8,8 @@ import numpy as np
 from PIL import Image
 
 import v6_probe as cli
-from science_image import dino_probe as p
-from science_image.probe_metrics import ranking, paired_auc, operating_point
+from v6_probes import dino_probe as p
+from v6_probes.probe_metrics import ranking, paired_auc, operating_point
 
 
 class ProbeTest(unittest.TestCase):

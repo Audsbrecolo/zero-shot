@@ -13,8 +13,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, __version__ as pil_version
 
-from science_image import dino_probe as probe
-from science_image.probe_metrics import paired_auc, summarize
+from v6_probes import dino_probe as probe
+from v6_probes.probe_metrics import paired_auc, summarize
 
 INDEX_SHA = "be9ee084d1fced420b836992d93e8520a0e7c80be63adac9f28a7f0da65e0643"
 LABELS = {"Entire Forgery": "ai_generated", "Partial Forgery": "partial_ai",
