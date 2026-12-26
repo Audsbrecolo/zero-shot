@@ -1,0 +1,81 @@
+name: V6-A DINOv2-L 245 figures
+on:
+  push:
+    branches: ['benchmark/dino245-81be28b']
+    paths:
+      - '.github/dino/**'
+      - '.github/workflows/dino245.yml'
+      - 'v6_probe.py'
+      - 'v6_probes/**'
+      - 'requirements-v6-probe.txt'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: dino245-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      HF_HUB_DISABLE_XET: '1'
+      HF_HUB_DOWNLOAD_TIMEOUT: '180'
+      HF_HUB_ETAG_TIMEOUT: '30'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies and run probe tests
+        run: |
+          python -m pip install --retries 5 torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --retries 5 -r requirements-v6-probe.txt
+          python -m unittest discover -s tests -p test_v6_probe.py -v
+      - name: Fetch public images and verify SHA-256
+        run: python .github/dino/benchmark.py ${{ matrix.shard }}
+      - name: Score original images with RIGID and WaRPAD
+        run: |
+          python -u v6_probe.py --manifest manifest.csv --images images --device cpu \
+            --model facebook/dinov2-large --variants original --grid 4 --seed 2026 --out part
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dino-part-${{ matrix.shard }}
+          path: part/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  aggregate:
+    needs: probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dino-part-*
+          path: parts
+      - name: Validate 245 predictions and compute per-dataset metrics
+        run: |
+          python -m pip install 'numpy>=1.24,<3' 'Pillow>=10'
+          python .github/dino/benchmark.py merge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: V6A-DINOv2-L-245
+          path: results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
