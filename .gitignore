@@ -5,3 +5,5 @@ __pycache__/
 results/
 .local-model/
 *.checkpoints/
+.env3090/
+.cache/
