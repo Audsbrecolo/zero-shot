@@ -57,6 +57,7 @@ def main():
     parser.add_argument("--decision", choices=("baseline", "enhanced"), default="baseline")
     for role in ("encoding", "connections", "notation", "panels", "trace"):
         parser.add_argument(f"--{role}-tools", action="store_true")
+    parser.add_argument("--main-agent", action="store_true", help="启用主调查员的首轮调度与一次补查决策")
     policy.add_policy(parser)
     checkpoints.add_arguments(parser)
     args = parser.parse_args()
@@ -66,6 +67,8 @@ def main():
         args.policy = policy.resolve(args)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.main_agent and args.policy != "render_four":
+        parser.error("--main-agent 仅用于 --policy render_four")
     enhanced = args.decision == "enhanced"
     tools = {k: v for k, v in vars(args).items() if k.endswith("_tools")}
     if (enhanced or args.purify or any(tools.values())) and args.profile != "paper":
@@ -84,6 +87,9 @@ def main():
                 enhanced, args.purify, args.feedback_rounds, args.policy, tools]
     if args.policy == "render_four":
         settings.extend([args.render_judge, args.purification_mode])
+        if args.main_agent:
+            from science_image.main_agent import VERSION
+            settings.append(VERSION)
     if args.binary:
         settings.append("binary")
     batch_id = checkpoints.digest(settings)[:16]
@@ -123,7 +129,7 @@ def main():
                         model = LocalModel(args.model) if args.backend == "local" else HttpModel(args.model, args.base_url)
                     report = run(views, model, progress=lambda stage: print("  " + stage, flush=True),
                                  checkpoint=checkpoint, binary=args.binary, purify=args.purify, feedback_rounds=args.feedback_rounds,
-                                 decision_options=DecisionOptions(render_judge=args.render_judge, purification_mode=args.purification_mode) if enhanced else None, policy=args.policy, **tools)
+                                 decision_options=DecisionOptions(render_judge=args.render_judge, purification_mode=args.purification_mode) if enhanced else None, policy=args.policy, main_agent=args.main_agent, **tools)
                 else:
                     print("  已完成，跳过推理。", flush=True)
                 verdict = report["verdict"]

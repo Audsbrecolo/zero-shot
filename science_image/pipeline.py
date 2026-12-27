@@ -129,7 +129,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         connections_tools=False, connections_ocr="tesseract",
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
-        purify=False, feedback_rounds=2, decision_options=None, checkpoint=None, policy="legacy"):
+        purify=False, feedback_rounds=2, decision_options=None, checkpoint=None, policy="legacy",
+        main_agent=False, main_catalog=None):
     start = time.monotonic()
     attempts = checkpoint.attempts if checkpoint else {}
     candidates = []
@@ -150,6 +151,8 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
     four = policy == "render_four"
+    if main_agent and not four:
+        raise ValueError("主调查员仅用于 render_four。")
     tool_first = policy == "tool_first" or four
     if tool_first:
         from . import probes
@@ -182,7 +185,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         for key in ("encoding", "connections", "notation", "panels", "rendering", "generation_trace"):
             views.info.pop(key, None)
 
-    def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None):
+    def ask(stage, prompt, images, validate, recover=None, *, adapter_role=None, limit=None, system_override=None):
         """仅在回复格式错误时重试一次；连接失败直接报错，避免生成假报告。"""
         if four:
             order = {str(i): im.info["crop_order"] for i, im in enumerate(images, 1) if "crop_order" in im.info}
@@ -220,7 +223,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 query = model.ask_panels
             parsed = answer = None
             try:
-                answer = query(system, prompt + feedback, images, **kwargs)
+                answer = query(system_override or system, prompt + feedback, images, **kwargs)
                 parsed = try_parse_json_strict(answer)
                 result = validate(parsed)
             except ValueError as exc:
@@ -306,6 +309,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             result["format_degraded"] = bool(format_notes)
             result["policy"] = policy
             result["skill_version"] = render_four.SKILL_VERSION
+            if main_agent:
+                routing = views.info["routing"]
+                routing["calls"] = sum(attempts.get(step["stage"], 0) for step in routing["steps"])
             result["agent_names"] = {role: spec[0] for role, spec in roles.items()}
         if checkpoint:
             checkpoint.complete(result)
@@ -355,7 +361,18 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     make_prompt = inspection.prompt if grounded else expert_prompt
     if four:
         make_prompt = render_four.prompt
-    for role, (name, task, extra) in roles.items():
+    def measure_once(key, compute):
+        if not (main_agent and checkpoint):
+            return compute()
+        stage = "investigator_measure_" + key
+        saved = checkpoint.restore(stage)
+        if saved:
+            return saved["data"]
+        data = compute()
+        checkpoint.commit(stage, data=data)
+        return data
+
+    def prepare_trace(role):
         if four and role == "generation_trace":
             saved = checkpoint.restore("generation_trace") if checkpoint else None
             if saved:
@@ -365,15 +382,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 views.info[role] = render_four.measure_trace(views.image, views.info, aeroblade)
                 if checkpoint:
                     checkpoint.commit("generation_trace", trace=views.info[role])
-        saved = checkpoint.restore("agent_" + role) if checkpoint else None
-        if saved:
-            inspections[role] = saved["checked"]
-            candidates.extend(saved["candidates"])
-            views.info.update(saved["measurements"])
-            views.boxes.update({k: [tuple(b) for b in boxes] for k, boxes in saved["boxes_xyxy"].items()})
-            progress("恢复取证 · " + name)
-            continue
-        start_id = len(candidates)
+
+    def prepare_expert(role):
+        name, task, extra = roles[role]
         regions = list(REGIONS)
         images = [views.overview]
         if paper:
@@ -390,7 +401,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             plan = ask("图表取证规划", encoding.PLANNER, [views.overview], encoding.plan, adapter_role="encoding")
             if tool_first:
                 plan = probes.require(plan, "ocr", "axis", "geometry", "color", "consistency")
-            measurements = encoding.measure(views.image, plan, encoding_ocr, pp_table)
+            measurements = measure_once("encoding", lambda: encoding.measure(views.image, plan, encoding_ocr, pp_table))
             measurements["adapter"] = adapter
             views.info["encoding"] = measurements
             if not four:
@@ -404,7 +415,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                     plan = dict(plan, diagram="schematic", roi=[0, 0, 1000, 1000])
                 if plan["diagram"] != "other":
                     plan = probes.require(plan, "topology")
-            links = connections.measure(views.image, plan, connections_ocr)
+            links = measure_once("connections", lambda: connections.measure(views.image, plan, connections_ocr))
             links["adapter"] = connections_adapter
             views.info["connections"] = links
             if "detail_xyxy" in links:
@@ -419,7 +430,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                            panels.plan, adapter_role="panels")
                 if tool_first and plan["kind"] != "other":
                     plan = probes.require(plan, "consistency")
-                measurements = panels.measure(views.image, plan, panels_ocr)
+                measurements = measure_once("panels", lambda: panels.measure(views.image, plan, panels_ocr))
                 measurements["adapter"] = panels_adapter
                 views.info["panels"] = measurements
                 detail = []
@@ -446,7 +457,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                                notation.plan, adapter_role="notation")
                     if tool_first and plan["boxes"]:
                         plan = probes.require(plan, "glyph", "typography", "consistency")
-                    notes = notation.measure(views.image, plan, notation_ocr, pp_formula, all_matches=four)
+                    notes = measure_once("notation", lambda: notation.measure(views.image, plan, notation_ocr, pp_formula, all_matches=four))
                 notes["adapter"] = notation_adapter
                 views.info["notation"] = notes
                 detail = []
@@ -501,12 +512,49 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 prompt += (" checked 必须写实际看见的对象，未读清写具体限制，不能填空或复制占位词。"
                            "以下工具候选已有独立复查流程，禁止重复提交或推断其来源。仅补充其他独立现象。"
                            + pack([e["finding"] for e in seeds]))
-        inspections[role], result = collect(
-            ask, name, prompt, images, role if paper else None, regions,
-            measured_observation if tool_first else observation,
-            recover_measured if tool_first else recover_observations,
-            on_incomplete=(lambda note: format_notes.update({name: note})) if four else None,
+        return prompt, images, regions, seeds
+
+    if main_agent:
+        from . import main_agent as investigator
+        catalog = main_catalog or {}
+        assignments = investigator.scheduler(
+            views, ask, inspections, candidates, checkpoint, progress, catalog
         )
+        # Trace masks depend on all three other measurement sets. Prepare in baseline order
+        # even when the first selected visual expert is generation_trace.
+        prepared = {}
+        for role in roles:
+            prepare_trace(role)
+            prepared[role] = prepare_expert(role)
+    else:
+        assignments = ((role, None) for role in roles)
+    for role, assignment in assignments:
+        name = roles[role][0]
+        if not main_agent:
+            prepare_trace(role)
+        saved = checkpoint.restore("agent_" + role) if checkpoint else None
+        if saved:
+            inspections[role] = saved["checked"]
+            candidates.extend(saved["candidates"])
+            views.info.update(saved["measurements"])
+            views.boxes.update({k: [tuple(b) for b in boxes] for k, boxes in saved["boxes_xyxy"].items()})
+            progress("恢复取证 · " + name)
+            continue
+        start_id = len(candidates)
+        prompt, images, regions, seeds = prepared.pop(role) if main_agent else prepare_expert(role)
+        if main_agent and assignment is None:
+            # Preserve tool candidates and the same verification path, skip specialist discovery.
+            inspections[role] = {"status": "tools_only", "reason": "主调查员未安排独立观察"}
+            result = []
+        else:
+            if main_agent:
+                prompt += investigator.hint(views, images, assignment, catalog)
+            inspections[role], result = collect(
+                ask, name, prompt, images, role if paper else None, regions,
+                measured_observation if tool_first else observation,
+                recover_measured if tool_first else recover_observations,
+                on_incomplete=(lambda note: format_notes.update({name: note})) if four else None,
+            )
         if four:
             instruments.annotate(seeds, views.info)
             for observation_row in result:
@@ -527,6 +575,18 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             checkpoint.commit("agent_" + role, role=role, checked=inspections[role],
                               candidates=candidates[start_id:], boxes_xyxy=views.boxes,
                               measurements={k: views.info[k] for k in keys if k in views.info})
+
+    if main_agent:
+        # Preserve baseline ordering for blind verification, IDs and downstream tie breaks.
+        rank = {role: i for i, role in enumerate(roles)}
+        candidates.sort(key=lambda row: rank[row["role"]])
+        for i, row in enumerate(candidates, 1):
+            row["id"] = f"E{i}"
+        route = views.info["routing"]
+        route["discovery_ids"] = {
+            role: [row["id"] for row in candidates if row["role"] == role and not row.get("origin_fact")]
+            for role in route["roles"]
+        }
 
     if trace_tools and not four:
         from . import generation_trace

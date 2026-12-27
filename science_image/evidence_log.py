@@ -12,6 +12,8 @@ def records(report):
         record_type="render_summary",
         **{k: v for k, v in render.items() if k not in ("pairs", "windows")},
     )
+    if image.get("routing", {}).get("version"):
+        yield dict(record_type="main_agent", **image["routing"])
     for role,name in report["agent_names"].items():
         yield dict(record_type="agent", role=role, agent=name, checked=report["inspections"][role],
                    ids=[e["id"] for e in report["candidates"] if e["role"]==role])

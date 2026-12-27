@@ -1,3 +1,30 @@
+# V7 主 Agent 与四专家协作实验
+
+当前分支 `v7/main-agent` 从 `v7/rtx3090-comparison` 新建。**启用主调查员用 `run_v7_main.sh`。** 原来的 `run_v75.sh` 保留为一致性分数对照。
+
+[主 Agent 任务与示例](docs/v7-main-agent.md) · [实际提示词](science_image/main_agent.py) · [运行入口](v7_investigate.py)
+
+主调查员首轮按图指派一至三位专家，给每位指定核查操作和区域。根据首轮未验证的观测决定补查一次或停止。原有四类工具候选、主动净化和独立裁决继续运行。默认用 V7 候选框，也可复用 V7.1 分组报告或运行固定四专家对照。
+
+## 已有 yyc3090 环境
+
+从 yyc3090 所在的父目录运行。新目录与旧实验隔离。根据实际路径调整 OLD。旧图像目录应包含 scifig125 和 aegis120，模型目录中应有 config.json 及完整权重。
+
+```bash
+OLD="$PWD/yyc3090"
+git clone --depth 1 --single-branch -b v7/main-agent https://github.com/Audsbrecolo/zero-shot.git zero-shot-v7-main
+cd zero-shot-v7-main
+ln -s "$OLD/.env3090" .env3090
+export V7_INPUTS="$OLD/results/agents/inputs"
+export RENDER_MODEL="$OLD/dual245/Qwen/Qwen3-VL-8B-Instruct"
+bash run_v7_main.sh check
+bash run_v7_main.sh smoke 0
+```
+
+新机器可先用下面的安装步骤准备环境和图像，再设置本地 RENDER_MODEL。确认试跑成功且 0 号卡可用后执行 `bash run_v7_main.sh go 0`。查看进度用 `bash run_v7_main.sh status`，结束后用 `bash run_v7_main.sh pack`。
+
+---
+
 # V7.1–V7.5 科学图像自对照实验
 
 这个分支基于 `experiment/rtx3090`，包含五个版本的代码与固定开发集对比。原有主裁决和二分类输出保持不变。仓库只含候选、模板和未分组 CPU 结果，不含 Qwen 权重或原始图片包。
@@ -17,7 +44,7 @@
 在 Ubuntu 上使用新的目录。以下步骤不影响现有 yyc3090。
 
 ```bash
-git clone --depth 1 --single-branch -b v7/rtx3090-comparison https://github.com/Audsbrecolo/zero-shot.git zero-shot-v7
+git clone --depth 1 --single-branch -b v7/main-agent https://github.com/Audsbrecolo/zero-shot.git zero-shot-v7
 cd zero-shot-v7
 bash run3090.sh setup
 bash run3090.sh data
