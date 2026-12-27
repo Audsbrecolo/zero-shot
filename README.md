@@ -1,3 +1,60 @@
+# V7.1–V7.5 科学图像自对照实验
+
+这个分支基于 `experiment/rtx3090`，包含五个版本的代码与固定开发集对比。原有主裁决和二分类输出保持不变。仓库只含候选、模板和未分组 CPU 结果，不含 Qwen 权重或原始图片包。
+
+| 版本 | 实现 |
+| --- | --- |
+| V7.1 同功能分组 | [Qwen 分组任务与格式校验](v7/consistency/semantic.py) |
+| V7.2 图元自对照 | [候选提取](v7/consistency/objects.py) · [留一测量](v7/consistency/measure.py) |
+| V7.3 多维字形 | [像素、SSIM、拓扑、轮廓、骨架、笔画和抗锯齿](v75/glyphs.py) |
+| V7.4 反事实重渲染 | [参考组拟合与超额残差](v75/glyphs.py) · [字体模板构建](v75/bake.py) |
+| V7.5 证据融合 | [依赖分组、去重与融合](v75/fusion.py) · [配对评估](v75/evaluate.py) |
+
+[分组说明](v7/README.md) · [完整对照实验说明](v75/README.md) · [CPU 对比表](v75/example_cpu/metrics.csv) · [逐图分数](v75/example_cpu/scores.csv) · [配对差异](v75/example_cpu/paired.csv) · [离线交互页](v75/example_cpu/V7-comparison.html)
+
+## 从 GitHub 独立运行
+
+在 Ubuntu 上使用新的目录。以下步骤不影响现有 yyc3090。
+
+```bash
+git clone --depth 1 --single-branch -b v7/rtx3090-comparison https://github.com/Audsbrecolo/zero-shot.git zero-shot-v7
+cd zero-shot-v7
+bash run3090.sh setup
+bash run3090.sh data
+bash run_v75.sh check
+bash run_v7.sh test
+bash run_v75.sh test
+bash run_v75.sh cpu
+```
+
+已保留 yyc3090 的用户可在新仓库根目录设置以下路径，复用本机环境、图片和权重。已有完整图片时跳过 data，已有环境时跳过 setup。先确认 OLD 指向自己的旧目录，且新目录中尚无 .env3090。
+
+```bash
+OLD=/实际路径/yyc3090
+ln -s "$OLD/.env3090" .env3090
+export V7_INPUTS="$OLD/results/agents/inputs"
+export RENDER_MODEL="$OLD/dual245/Qwen/Qwen3-VL-8B-Instruct"
+bash run_v75.sh check
+```
+
+V7_INPUTS 应包含 scifig125、aegis120 两个目录。支持原包文件名和 GitHub 按 SHA256 命名的图片。RENDER_MODEL 指向含 config.json 和完整权重的本地目录。新增的 V7 脚本使用离线模式。没有本地模型时仍可跑 cpu。
+
+## 真实分组和完整对比
+
+先确认显卡空闲，下面用 0 号卡举例。smoke 成功后再 go。已有 V7 队列运行时等待它结束。
+
+```bash
+bash run_v75.sh smoke 0
+bash run_v75.sh go 0
+bash run_v75.sh status
+```
+
+已有本分支兼容的完整分组报告时，可将其放在 results/v7_consistency/reports 下，用 `bash run_v75.sh compare` 复用，不用重复调用模型。队列结束并完成汇总后运行 `bash run_v75.sh pack`。输出在 results/v75_compare 下。随仓库提供的 example_cpu 仅是原始候选池的开发集结果，不代表真实 Qwen 分组后的效果。
+
+---
+
+## 原 RTX 3090 分支说明
+
 # 论文插图的零样本 AI 生成检测
 
 给一张论文中的实验结果图、示意图或方法总览图，检查它更接近研究者常规绘制的图还是 AI 生成的插图。输入可以是折线图、柱状图、网络架构图，也可以是多面板结果对照。程序输出中文解释并保留逐条证据。论文里画了 AI 模型、展示 AI 输出或写有 “Generated Motion”，只说明论文展示了什么；需另行判断整张插图的制作来源。
