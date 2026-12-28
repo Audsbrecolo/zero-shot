@@ -2,6 +2,7 @@
 from PIL import ImageStat
 
 from ..evidence import pack
+from ..recovery import InvalidReply
 from .decision_schema import field, indexed
 from .evidence_fusion import summarize, sufficient
 
@@ -15,22 +16,24 @@ PROPOSE = (
     "synthesis 对应生成式合成或局部生成编辑。关注同功能字形、连线端点、边缘和对应结构。"
     "先写可定位的真实观察，再分别写两种机制预测的具体可见特征，预测不等于观察。"
     "targets 为候选框，先核对是否为同功能对象。leads 仅用于定位。两条预测中不要写机制名称、来源或判断。写出最可能混淆两者的因素。每项一句。"
-    '仅返回 {"pairs":[{"id":"R1","seen":"位置及现象","draft":"预测一","synthesis":"预测二",'
-    '"confound":"如压缩导致的变化"}]}，覆盖三个区域。\n'
 )
+
 VERIFY = (
     "独立回看像素，对每条预测核实位置、可比对象和实际细节，不沿用先前结论。"
     "给出具体读数或形状依据和一项反例或局限。grade 为整数，0 看不清或不适用，1 有明确反例，"
     "2 相容但无独特支持，3 存在可定位的特异吻合且混淆因素不足以解释。允许同分。"
-    '仅返回 {"checks":[{"id":"C1","grade":2,"detail":"位置和观察","limit":"反例或局限"}]}，'
-    "覆盖全部六项。\n"
 )
+
 ORDER = (
     "放大复查原图局部。按实际像素对预测的支持程度、定位精度、能否排除替代解释，从强到弱"
     "排列六项。重新指出每项实际观察点，cell 为所在局部等分九宫格从左上到右下逐行编号 1 到 9。"
     "分辨困难时按可复核细节的具体程度细分，不按输入顺序。每条写清不同的可见依据。"
-    '仅返回 {"order":[{"id":"C1","cell":5,"reason":"具体位置及相对依据"}]}，每项一次，写出六条。\n'
 )
+TEMPLATES = {
+    "pairs": dict(seen="具体位置和观察", draft="第一条特征预测", synthesis="第二条特征预测", confound="可能的混淆因素"),
+    "checks": dict(grade=2, detail="具体位置和观察", limit="反例或局限"),
+    "order": dict(cell=5, reason="具体位置及相对依据"),
+}
 REAL, AI = "real", "ai_generated"
 
 
@@ -48,13 +51,84 @@ def parse(obj, name, ids, fields):
             elif k == "cell":
                 if type(item[k]) != int or item[k] not in range(1, 10):
                     raise ValueError("cell 必须是 1 至 9 的整数")
-            elif len(field(item, k)) < 4 or item[k].strip().lower() in (REAL, AI, "uncertain"):
+            elif field(item, k) in TEMPLATES.get(name, {}).values() or len(field(item, k)) < 4 or item[k].strip().lower() in (REAL, AI, "uncertain"):
                 raise ValueError(k + " 需给出具体可核查内容")
         if name == "pairs" and item["draft"].strip() == item["synthesis"].strip():
             raise ValueError("请给出两条不同的可检验预测")
-    if name == "order" and len({item["reason"].strip() for item in result.values()}) < 3:
+    if name == "order" and len(result) > 1 and len({item["reason"].strip() for item in result.values()}) < 3:
         raise ValueError("请分别给出至少三个区域的具体依据，不能重复套用同一句话")
     return result
+
+
+def request_format(name, keys):
+    example = {name: [dict(id=k, **TEMPLATES[name]) for k in keys]}
+    return (f"只输出 JSON，必须返回 {len(keys)} 项，每个指定 ID 恰好一次。"
+            "将模板的所有示例文字和数值换成实际读图结果。文本至少四字。"
+            + ("数组按核验结果重新排序。" if name == "order" else "")
+            + "\n完整模板 " + pack(example) + "\n本次数据 ")
+
+
+def collect_rows(query, stage, task, name, data, repaired):
+    """Keep validated independent records. Missing IDs must be read from the image."""
+    fields = tuple(TEMPLATES[name])
+
+    def subset(obj):
+        rows = obj.get(name) if isinstance(obj, dict) else None
+        if not isinstance(rows, list) or not rows:
+            raise ValueError(f"{name} 需要非空数组")
+        keys = [field(row, "id", data) for row in rows]
+        return parse(obj, name, keys, fields)
+
+    try:
+        result = query(stage, task + request_format(name, data), data, subset)
+    except InvalidReply:
+        # The batch did not survive both normal attempts. Do not recover its text.
+        result = {}
+    # Do not mutate a cached partial reply. Keep each repair separately replayable.
+    result = dict(result)
+    for key in data:
+        if key in result:
+            continue
+        part = {key: data[key]}
+        area = key if name == "pairs" else data[key]["area"]
+        prompt = (task + f"本轮只核对 {key}，看图{int(area[1:])+1} 的 {area}，不得补写其他项。"
+                  + request_format(name, part))
+        extra = query(f"{stage} 补查 {key}", prompt, part,
+                      lambda o: parse(o, name, part, fields))
+        result.update(extra)
+        repaired.append(key)
+    return parse({name: list(result.values())}, name, data, fields)
+
+
+def rank_claims(query, claims, repaired):
+    """Ranking is joint. Never append missing IDs to an incomplete ranking."""
+    data = dict(reversed(list(claims.items())))
+    fields = tuple(TEMPLATES["order"])
+    try:
+        return query("局部放大排序", ORDER + request_format("order", data), data,
+                     lambda o: parse(o, "order", claims, fields), zoom=True)
+    except InvalidReply:
+        pass
+    # Split localization from comparison. Require one complete permutation.
+    task = ("放大复查每条预测，cell 为局部九宫格从左上至右下的编号 1 至 9。"
+            "reason 写具体观察及支持程度。")
+    evidence = {}
+    for key, claim in data.items():
+        part = {key: claim}
+        row = query("放大定位 " + key, task + request_format("order", part), part,
+                    lambda o: parse(o, "order", part, fields), zoom=True)
+        evidence[key] = row[key]
+    def validate(obj):
+        ids = obj.get("ids") if isinstance(obj, dict) else None
+        if (not isinstance(ids, list) or set(obj) != {"ids"} or len(ids) != len(claims)
+                or not all(isinstance(i, str) for i in ids) or set(ids) != set(claims)):
+            raise ValueError("ids 需为六个不同的预测编号，不得缺漏")
+        return parse({"order": [evidence[i] for i in ids]}, "order", claims, fields)
+    ranked = query("局部排序复核", "回看原图，按像素支持度从强到弱排列六个预测编号。"
+                   '只返回 {"ids":[...]}，数组仅含六个不同的字符串编号。\n',
+                   dict(claims=data, observations=evidence), validate, zoom=True)
+    repaired.append("order")
+    return ranked
 
 
 def ledger(cards, reviews, log):
@@ -123,16 +197,15 @@ def compare(views, areas, clean, ask, need_rank):
     context = {k: dict(box=v["box"], targets=v["targets"], leads=[
         dict(id=i, finding=clean[i]["finding"], alternative=clean[i]["alternative"])
         for i in v["leads"][:2]]) for k, v in areas.items()}
-    pairs = query("局部竞争预测", PROPOSE, context,
-                  lambda o: parse(o, "pairs", areas, ("seen", "draft", "synthesis", "confound")))
+    repaired = []
+    pairs = collect_rows(query, "局部竞争预测", PROPOSE, "pairs", context, repaired)
     # Keep the mechanism key private. Never expose reviewer votes, source scores or labels.
     layout = [("R2", "draft"), ("R1", "synthesis"), ("R3", "synthesis"),
               ("R1", "draft"), ("R3", "draft"), ("R2", "synthesis")]
     mapping = {f"C{n}": (k, m) for n, (k, m) in enumerate(layout, 1)}
     claims = {i: dict(area=k, box=areas[k]["box"], prediction=pairs[k][m],
                       confound=pairs[k]["confound"]) for i, (k, m) in mapping.items()}
-    checks = query("匿名逐项核验", VERIFY, claims,
-                   lambda o: parse(o, "checks", claims, ("grade", "detail", "limit")))
+    checks = collect_rows(query, "匿名逐项核验", VERIFY, "checks", claims, repaired)
     # An unreadable member invalidates the comparison. Mere compatibility is not affirmative.
     by_area = {k: {} for k in areas}
     for i, (k, m) in mapping.items():
@@ -140,12 +213,11 @@ def compare(views, areas, clean, ask, need_rank):
     delta = {}
     for k, g in by_area.items():
         delta[k] = g["synthesis"] - g["draft"] if min(g.values()) and max(g.values()) == 3 else 0
-    detail = dict(areas=areas, pairs=pairs, mapping=mapping, checks=checks, delta=delta)
+    detail = dict(repaired=repaired, areas=areas, pairs=pairs, mapping=mapping, checks=checks, delta=delta)
     if sum(delta.values()) or not need_rank:
         return detail
     # Only a last-resort relative ordering. Three ranks per side sum to an odd total.
-    order = query("局部放大排序", ORDER, dict(reversed(list(claims.items()))),
-                  lambda o: parse(o, "order", claims, ("cell", "reason")), zoom=True)
+    order = rank_claims(query, claims, repaired)
     rank_delta = dict.fromkeys(areas, 0)
     for n, i in enumerate(order):
         k, mechanism = mapping[i]
@@ -158,13 +230,15 @@ def compare(views, areas, clean, ask, need_rank):
     return detail
 
 
-def adjudicate(views, reviews, log, ask, cards, audit):
+def adjudicate(views, reviews, log, ask, cards, audit, *, leads=None):
     clean, ids, summary = ledger(cards, reviews, log)
+    if leads is not None:
+        clean.update(leads)  # Locations only, never votes.
     support = summary["support"]
     gap = round(support[AI] - support[REAL], 4)
     leading = AI if gap > 0 else REAL
     strong = bool(gap) and sufficient(clean, ids, leading, summary) and not audit["blocking"]
-    result = dict(version=1, groups=ids, support=support, disputed=summary["disputed"], gap=gap)
+    result = dict(version=2, groups=ids, support=support, disputed=summary["disputed"], gap=gap)
     audit["evidence_judge"] = result
     areas = regions(views.image, clean, ids, views.info.get("routing", {}).get("catalog", {}))
     detail = compare(views, areas, clean, ask, need_rank=not strong)

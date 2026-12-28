@@ -130,7 +130,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
         purify=False, feedback_rounds=2, decision_options=None, checkpoint=None, policy="legacy",
-        main_agent=False, main_catalog=None):
+        main_agent=False, main_catalog=None, v8_arm=None):
     start = time.monotonic()
     attempts = checkpoint.attempts if checkpoint else {}
     candidates = []
@@ -154,6 +154,12 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     evidence_mode = decision_options is not None and decision_options.render_judge == "evidence"
     if evidence_mode and (not four or decision_options.scope != "binary"):
         raise ValueError("证据裁决仅支持 render_four 二分类。")
+    if v8_arm is not None:
+        from .decision import v8
+        if (v8_arm not in v8.ARMS or not four or not binary or not resolver or evidence_mode
+                or main_agent != (v8_arm != "8.0") or mode != "agents"):
+            raise ValueError("不匹配的 V8 配置")
+        purify = v8_arm == "8.3"
     if main_agent and not four:
         raise ValueError("主调查员仅用于 render_four。")
     tool_first = policy == "tool_first" or four
@@ -356,6 +362,18 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 checkpoint.commit("pixel_probes", **saved)
         probe, edges_pre, notes_pre = saved["probes"], saved["text_edges"], saved["notation"]
         views.info.update(probes=probe, text_edge_measurement=edges_pre)
+    if v8_arm == "8.0":
+        for role in roles:
+            seeds = probes.leads(probe, role, all_matches=True)
+            seeds = list(seeds)
+            if role == "notation":
+                seeds.extend(render_four.extra(views, role, [])[1])
+            instruments.annotate(seeds, views.info)
+            for e in seeds:
+                candidates.append({"id": f"E{len(candidates)+1}", "role": role, **e})
+            inspections[role] = {"status": "tools_only"}
+        verdict, decision_log = v8.fuse(views.image, candidates)
+        return report(verdict, [])
     if policy in ("adaptive", "tool_first"):
         route = ask("图类调度", inspection.ROUTE, [views.overview], inspection.route, limit=320)
         if tool_first:
@@ -615,6 +633,14 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
 
     checked = []
     regular = candidates
+    if v8_arm == "8.1":
+        verdict, decision_log = v8.original(views, candidates, ask)
+        return report(verdict, [])
+    if v8_arm in ("8.2", "8.3"):
+        local_audit = v8.assess(views, candidates, ask)
+        if not purify:
+            verdict, decision_log = v8.fuse(views.image, candidates, local_audit)
+            return report(verdict, [])
     if purify:
         from .purification import purify as purify_evidence, trace_checks
         semantic = [e for e in candidates if e["id"] not in trace_ids]
@@ -625,6 +651,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         if grounded:
             purification["settings"].update(policy=policy, requested_tools=requested)
         regular = [e for e in candidates if e["id"] in trace_ids]
+    if v8_arm == "8.3":
+        verdict, decision_log = v8.fuse(views.image, candidates, local_audit,
+                                        {r["id"]: r for r in checked})
+        return report(verdict, checked)
     groups = list(batches(regular))
     if not purify and not groups:
         groups = [[]]
