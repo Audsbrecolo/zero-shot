@@ -364,8 +364,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         views.info.update(probes=probe, text_edge_measurement=edges_pre)
     if v8_arm == "8.0":
         for role in roles:
-            seeds = probes.leads(probe, role, all_matches=True)
-            seeds = list(seeds)
+            seeds = list(probes.leads(probe, role, all_matches=True))
             if role == "notation":
                 seeds.extend(render_four.extra(views, role, [])[1])
             instruments.annotate(seeds, views.info)
@@ -637,7 +636,13 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         verdict, decision_log = v8.original(views, candidates, ask)
         return report(verdict, [])
     if v8_arm in ("8.2", "8.3"):
-        local_audit = v8.assess(views, candidates, ask)
+        saved = checkpoint.restore("v8_assessment") if checkpoint else None
+        if saved:
+            local_audit = saved["data"]
+        else:
+            local_audit = v8.assess(views, candidates, ask)
+            if checkpoint:
+                checkpoint.commit("v8_assessment", data=local_audit)
         if not purify:
             verdict, decision_log = v8.fuse(views.image, candidates, local_audit)
             return report(verdict, [])

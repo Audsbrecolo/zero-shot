@@ -171,9 +171,14 @@ def evaluate(rows, pack=False):
     if "8.2->8.3" in summary["changes"]:
         print("自净化前后", summary["changes"]["8.2->8.3"])
     if pack:
+        from v8_preview import preview
+        html = preview(summary, detail)
+        with ck.atomic_text(OUT / "comparison.html") as f:
+            f.write(html)
         dest = OUT / f"V8-{MODE}-{len(common)}-paired.zip"
         temp = dest.with_suffix(".part")
         with ZipFile(temp, "w", compression=ZIP_DEFLATED, compresslevel=2) as z:
+            z.writestr("comparison.html", html)
             z.writestr("summary.json", json.dumps(summary, ensure_ascii=False, indent=2))
             z.writestr("metrics.csv", csv_text(table, list(table[0])))
             z.writestr("predictions.csv", csv_text(detail, ["file","arm","truth","prediction","correct","basis","score","evidence","reason"]))
