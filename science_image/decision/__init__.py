@@ -29,7 +29,7 @@ class DecisionOptions:
     def __post_init__(self):
         if self.purification_mode not in ("active", "standard"):
             raise ValueError("未知自净化模式。")
-        if self.render_judge not in ("strict", "adaptive"):
+        if self.render_judge not in ("strict", "adaptive", "evidence"):
             raise ValueError("未知的渲染裁决模式。")
         if self.scope not in ("binary", "aegis"):
             raise ValueError("裁决范围只能为 binary 或 aegis。")

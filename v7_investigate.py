@@ -24,7 +24,10 @@ from measure import selected, v7, digest
 ARM = os.environ.get("V7_ROUTE", "prepared")
 if ARM not in ("prepared", "grouped", "fixed"):
     raise ValueError("V7_ROUTE 必须为 prepared、grouped 或 fixed")
-OUT = ROOT / "results" / "v7_main" / ARM
+JUDGE = os.environ.get("V7_JUDGE", "adaptive")
+if JUDGE not in ("adaptive", "evidence"):
+    raise ValueError("V7_JUDGE 须为 adaptive 或 evidence")
+OUT = ROOT / "results" / ("v7_evidence" if JUDGE == "evidence" else "v7_main") / ARM
 SEMANTIC = Path(os.environ.get("V7_REPORTS", v7.OUT / "reports")).expanduser().resolve()
 
 
@@ -73,12 +76,19 @@ def configuration(rows, targets):
         manifest=checkpoints.digest(rows),
         catalog=checkpoints.digest(targets),
         purification="active",
-        judge="adaptive",
+        judge=JUDGE,
         feedback_rounds=2,
     )
 
 
 def validate_report(row, report):
+    if JUDGE == "evidence":
+        verdict = report["verdict"]
+        comparison = report["binary_comparison"]
+        if (verdict["label"] not in ("real", "ai_generated") or not verdict["evidence_ids"]
+                or comparison["basis"] != "primary" or comparison["label"] != verdict["label"]
+                or "evidence_judge" not in report["decision"]):
+            raise ValueError("不完整的证据裁决 " + row["file"])
     route = report["image"]["routing"]
     if report["image"]["sha256"] != row["sha256"] or route.get("version") != (
         None if ARM == "fixed" else main_agent.VERSION
@@ -100,7 +110,7 @@ def investigate(row, path, targets, settings, model):
             binary=True,
             purify=True,
             feedback_rounds=2,
-            decision_options=DecisionOptions(),
+            decision_options=DecisionOptions(render_judge=JUDGE),
             policy="render_four",
             checkpoint=cp,
             main_agent=ARM != "fixed",
@@ -141,6 +151,8 @@ def summary(rows):
             fallback=False,
             format_degraded=False,
         )
+        if JUDGE == "evidence":
+            rec.update(basis="", confidence="", evidence_ids="", counter_ids="", group_gap="", review_gap="")
         if rec["ok"]:
             r = v7.read(dest)
             validate_report(row, r)
@@ -158,6 +170,12 @@ def summary(rows):
                 fallback=any(s["fallback"] for s in steps),
                 format_degraded=r["format_degraded"],
             )
+            if JUDGE == "evidence":
+                j = r["decision"]["evidence_judge"]
+                rec.update(basis=j["basis"], confidence=j["confidence"],
+                           evidence_ids=" ".join(r["verdict"]["evidence_ids"]),
+                           counter_ids=" ".join(j["counter_ids"]), group_gap=j["gap"],
+                           review_gap=j.get("review_gap", ""))
         records.append(rec)
     v7.writecsv(OUT / "routing.csv", records)
     overview = {}
@@ -173,6 +191,12 @@ def summary(rows):
             primary=metrics(subset, "primary"),
             binary=metrics(subset, "binary"),
         )
+        if JUDGE == "evidence":
+            for field in ("confidence", "basis"):
+                overview[ds][field] = {
+                    key: metrics([r for r in good if r[field] == key], "primary")
+                    for key in sorted({r[field] for r in good})
+                }
     v7.save(OUT / "overview.json", overview)
     print(overview)
     return records
@@ -184,7 +208,8 @@ def pack(rows):
     suffix = (
         "partial" if pending else "degraded" if any(r["format_degraded"] for r in records) else "complete"
     )
-    dest = OUT / f"V7_main_{ARM}_{suffix}_{time.time_ns()}.zip"
+    prefix = "V7_evidence" if JUDGE == "evidence" else "V7_main"
+    dest = OUT / f"{prefix}_{ARM}_{suffix}_{time.time_ns()}.zip"
     with zipfile.ZipFile(dest, "x", zipfile.ZIP_DEFLATED) as z:
         for f in ("routing.csv", "overview.json", "config.json"):
             if (OUT / f).exists():
@@ -220,6 +245,8 @@ def execute(action):
         return
     v7.save(conf, settings)
     model = None
+    failed = []
+    from science_image.recovery import InvalidReply
     for i, row in enumerate(rows, 1):
         if action == "smoke" and row["file"] != "scifig125/022.png":
             continue
@@ -231,7 +258,14 @@ def execute(action):
             print(f"[{i}/{len(rows)}] {row['file']}", flush=True)
             if model is None:
                 model = LocalModel(str(v7.MODEL))
-            report = investigate(row, v7.image_path(base, row), targets[row["sha256"]], settings, model)
+            try:
+                report = investigate(row, v7.image_path(base, row), targets[row["sha256"]], settings, model)
+            except InvalidReply as exc:
+                if JUDGE != "evidence" or action == "smoke":
+                    raise
+                failed.append(row["file"])
+                print("格式错误，保留断点待重试", row["file"], str(exc), flush=True)
+                continue
         if action == "smoke":
             route = report["image"]["routing"]
             print("调度", route.get("steps", route["roles"]), "主裁决", report["verdict"]["label"], path)
@@ -239,6 +273,8 @@ def execute(action):
                 raise SystemExit("主调查回复格式失败，已回退固定专家。请先查看报告。")
             return
     summary(rows)
+    if failed:
+        raise SystemExit("仍有未完成样本，请复查日志并重新 go " + str(failed))
     print("全部处理完毕，请执行 pack。")
 
 

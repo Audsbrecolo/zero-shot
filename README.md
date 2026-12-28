@@ -1,6 +1,51 @@
+# V7 证据裁决 Agent
+
+从 `v7/main-agent` 分出。**新实验使用 `bash run_v7_evidence.sh`**，保留主调查员、专家工具、主动净化和复核。旧入口 `run_v7_main.sh` 仍可运行原来的自适应裁决。
+
+[裁决提示词和规则](science_image/decision/evidence_judge.py) · [调查任务](docs/v7-main-agent.md) · [测试](test_evidence_judge.py)
+
+完成的每张图只产生一个主裁决，`real` 或 `ai_generated`，局部 AI 编辑归入后者。模型不填最终标签。程序按以下顺序比较证据，`binary_comparison` 只复制主裁决，禁止回退旧的“实验二选一”。
+
+1. 先检查事实、适用性和替代解释。去掉不稳定、冲突、重复和纯辅助记录。同源独立计分最多一次，组内相反票抵消整组。中性事实只能帮助定位。只保留已排除常规替代解释的方向性证据。
+2. 每图在原图九宫格中取三个互不重叠的区域。优先有细节且含证据或 V7 候选框的位置。对比度只用于选区。Qwen 逐区记录观察、常规制图预测、生成或局部编辑预测和混淆因素。第二次调用仅看图、坐标和打乱的六条预测及混淆因素，逐项提供依据和局限。不提供两组归属、上次打分、文件名或真值。
+3. **verified_groups**。独立组加权分有差距、领先方有一组强适用证据或至少两组独立支持，且无阻断冲突时，采用领先方。局部复核与其相反或没有支持时降为低置信，同源复查不再加分。
+4. **crop_check**。上述门槛未满足则比较三个局部。0 表示无法核实，1 有反例，2 仅相容，3 有特异吻合。每对必须双方可核验且至少一方为 3 才计算生成预测减常规预测的差值，三个差值求和，正为生成、负为常规。标记低置信。
+5. **relative_rank**。局部总差恰为零时，重新查看局部，按具体像素吻合程度对六条预测排序，每条要给局部九宫格位置和理由。程序按 6 到 1 分汇总，每方三项，总数 21 必有一方领先。此规则在证据难分时也会产生方向，可能放大顺序偏差或极微弱差异，单列为低置信。排序和格式校验无法保证模型观察正确。
+
+两至三次局部复核调用复用同一 Qwen 权重，不能视作多个独立模型。分数未经校准。每个新裁决阶段格式错误会反馈重试一次。若仍无效，单图试跑报错，批量任务保留断点并继续，错误样本计入 pending，重新 go 可重试。检查 pending 为零再汇报全量指标。
+
+## 复用旧服务器上的 yyc3090
+
+在原有 `yyc3090` 文件夹内运行以下命令。新代码和结果放在旁边的新目录，保留原实验。按实际可用 GPU 替换 0。
+
+```bash
+OLD="$PWD"
+cd ..
+git clone --depth 1 --single-branch -b v7/evidence-judge https://github.com/Audsbrecolo/zero-shot.git zero-shot-v7-evidence
+cd zero-shot-v7-evidence
+ln -s "$OLD/.env3090" .env3090
+export V7_INPUTS="$OLD/results/agents/inputs"
+export RENDER_MODEL="$OLD/dual245/Qwen/Qwen3-VL-8B-Instruct"
+bash run_v7_evidence.sh check
+bash run_v7_evidence.sh smoke 0
+```
+
+试跑成功后执行。重新登录后需重设以上环境变量。
+
+```bash
+bash run_v7_evidence.sh go 0
+bash run_v7_evidence.sh status
+# 结束后
+bash run_v7_evidence.sh pack
+```
+
+默认目录为 `results/v7_evidence/prepared/`，可设 `V7_ROUTE=grouped` 或 `fixed` 运行其他调度对照。用 `overview.json` 查各数据集的待处理数和按裁决方式、置信等级拆分的指标。用 `routing.csv` 查证据与反证 ID。逐图 JSON 的 `decision.evidence_judge` 和 JSONL 同名记录可复查组分数、R1–R3 原图坐标、六项预测与核验、必要时的排序。打包不含权重和原图。
+
+---
+
 # V7 主 Agent 与四专家协作实验
 
-当前分支 `v7/main-agent` 从 `v7/rtx3090-comparison` 新建。**启用主调查员用 `run_v7_main.sh`。** 原来的 `run_v75.sh` 保留为一致性分数对照。
+原分支 `v7/main-agent` 从 `v7/rtx3090-comparison` 新建。**启用主调查员用 `run_v7_main.sh`。** 原来的 `run_v75.sh` 保留为一致性分数对照。
 
 [主 Agent 任务与示例](docs/v7-main-agent.md) · [实际提示词](science_image/main_agent.py) · [运行入口](v7_investigate.py)
 

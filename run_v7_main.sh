@@ -24,5 +24,5 @@ done
 if [[ -z "${RENDER_MODEL:-}" && -f "$PWD/dual245/Qwen/Qwen3-VL-8B-Instruct/config.json" ]]; then
     export RENDER_MODEL="$PWD/dual245/Qwen/Qwen3-VL-8B-Instruct"
 fi
-if [[ "$action" == test ]]; then exec "$envdir/bin/python" -m unittest -v test_main_agent; fi
+if [[ "$action" == test ]]; then exec "$envdir/bin/python" -m unittest -v test_main_agent test_evidence_judge test_evidence_pipeline; fi
 exec "$envdir/bin/python" -u v7_investigate.py "$action"

@@ -151,6 +151,9 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         raise ValueError("feedback_rounds 只能取 0、1 或 2。")
     paper = views.profile == "paper"
     four = policy == "render_four"
+    evidence_mode = decision_options is not None and decision_options.render_judge == "evidence"
+    if evidence_mode and (not four or decision_options.scope != "binary"):
+        raise ValueError("证据裁决仅支持 render_four 二分类。")
     if main_agent and not four:
         raise ValueError("主调查员仅用于 render_four。")
     tool_first = policy == "tool_first" or four
@@ -263,6 +266,10 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             return result
 
     def report(verdict, reviews):
+        if evidence_mode and (verdict.get("label") not in ("real", "ai_generated")
+                              or not verdict.get("evidence_ids") or not decision_log
+                              or "evidence_judge" not in decision_log):
+            raise InvalidReply("缺少有效证据裁决，禁止进入直接二选一。")
         if checkpoint:
             checkpoint.commit("decision", verdict=verdict, reviews=reviews, decision=decision_log)
         comparison = None

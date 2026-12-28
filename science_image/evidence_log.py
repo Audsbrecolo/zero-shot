@@ -24,6 +24,8 @@ def records(report):
                            fact_delta=entry["fact_delta"], resolved_from_unsure=entry["resolved_from_unsure"])
     for event in log["rounds"]:
         yield dict(record_type="purification_round", **event)
+    if "evidence_judge" in report["decision"]:
+        yield dict(record_type="evidence_judge", **report["decision"]["evidence_judge"])
     if "adaptive" in report["decision"]:
         audit = report["decision"]
         yield dict(record_type="render_judge", **audit["adaptive"], proposal=audit.get("initial"),

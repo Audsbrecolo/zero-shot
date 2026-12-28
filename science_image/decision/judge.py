@@ -89,6 +89,21 @@ def adjudicate(views, candidates, reviews, log, ask, resolver, *, checkpoint=Non
         from ..instruments import panel
 
         audit["instruments"] = panel(candidates, reviews, log)
+        if options.render_judge == "evidence":
+            from . import evidence_judge
+            try:
+                audit["premise_checks"] = qualify_instruments(cards, views, ask)
+            except InvalidReply:
+                # Missing premise checks cannot create directional support.
+                audit["premise_checks"] = {}
+                audit["premise_format_error"] = True
+                for card in cards.values():
+                    if card.get("instrument_weight") and card["alternative_status"] != "ruled_out":
+                        card.update(vote=None, weight=0.0)
+            audit["instruments"] = panel(candidates, reviews, log, audit["premise_checks"])
+            audit["fusion"] = summarize(cards, options.labels)
+            audit["blocking"] = resolver.blocking(log["unresolved_conflicts"], cards)
+            return evidence_judge.adjudicate(views, reviews, log, ask, cards, audit)
         if options.scope == "binary" and options.render_judge == "adaptive":
             from . import render_judge
             return render_judge.adjudicate(
