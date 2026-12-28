@@ -83,4 +83,5 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(res["paired"], 1)
             with zipfile.ZipFile(next(Path(tmp).glob("*.zip"))) as z:
                 self.assertIn("metrics.csv", z.namelist())
-                self.assertEqual(len(z.namelist()), 8)
+                self.assertIn("自净化前后", z.read("comparison.html").decode())
+                self.assertEqual(len(z.namelist()), 9)
