@@ -1,1 +1,1 @@
-DEFAULT = "all"
+DEFAULT = "9.2"
