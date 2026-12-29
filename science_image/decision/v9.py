@@ -29,6 +29,10 @@ CRITIC = """反驳员。挑最可能混入普通处理的一个证据，优先�
 从菜单为该 id 选择一个未做的操作，写出普通解释、干预下可观测预期和可推翻条件。JPEG重压、缩放、模糊均对原图副本进行。segment 是重新分割柱组。
 仅返回 {"id":"证据键","operation":"操作键","hypothesis":"...","expected":"...","falsifier":"..."}。
 数据 """
+REOPEN = """主调查员。收到反驳员第一项干预及实测反馈。检查普通解释能否成立、冲突或不可测原因。仅在有独立参照或可区分的新证据时，从本轮菜单选择另一项干预。
+继续时仅返回 {"id":"证据键","operation":"操作键","hypothesis":"普通解释","expected":"可验证预期","falsifier":"推翻条件"}。
+没有新检查价值时仅返回 {"stop":"具体原因"}。不得重复已测位置的相同检查。
+数据 """
 VERIFY = """独立核对反事实试验。图1全图，图2和3为干预前后，若有图4和5则为同尺度参照干预前后。segment 时后续图为原始柱组与图例。
 检查预期、反例及参照是否可比。status 取 consistent、sensitive、inconclusive。不得声称识别了历史处理过程。
 仅返回 {"id":"原编号","status":"consistent","observation":"读数或位置","alternative":"仍未排除的解释"}。
@@ -85,6 +89,12 @@ def parse_critic(obj, menu):
     exact(obj, ("id","operation","hypothesis","expected","falsifier"))
     key = field(obj,"id",menu)
     return dict(id=key, operation=field(obj,"operation",menu[key]), **hypothesis(obj))
+
+
+def parse_reopen(obj, menu):
+    if isinstance(obj,dict) and set(obj)=={"stop"}:
+        return dict(stop=sentence(obj,"stop"))
+    return parse_critic(obj,menu)
 
 
 def parse_judge(obj, keys):
@@ -189,8 +199,17 @@ def verify(views, facts, samples, reports, ask):
         context = dict(menu=menu,targets=[describe(facts[k]) for k in keys],
                        feedback=[r["review"] for r in reports],prior=[x["review"] for x in tests],
                        conflict=conflict(facts))
-        t = ask("V9 反驳计划 "+str(turn+1),CRITIC+pack(context),[views.overview],
-                lambda obj:parse_critic(obj,menu),system_override=SYSTEM,limit=768)
+        if turn:
+            previous = tests[0]
+            context["first_trial"] = dict(task=previous["task"], proof=previous["proof"])
+            t = ask("V9 主调查员复议", REOPEN+pack(context), [views.overview],
+                    lambda obj:parse_reopen(obj,menu), system_override=SYSTEM, limit=768)
+            previous["followup"] = t
+            if "stop" in t:
+                break
+        else:
+            t = ask("V9 反驳计划",CRITIC+pack(context),[views.overview],
+                    lambda obj:parse_critic(obj,menu),system_override=SYSTEM,limit=768)
         key=t["id"]
         tried.add(key)
         proof,images=tools.challenge(views,facts[key],samples,t["operation"])

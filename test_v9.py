@@ -28,6 +28,14 @@ class Rules(unittest.TestCase):
         with self.assertRaises(ValueError):
             v9.parse_critic(dict(id="E1",operation="unlisted",**CONDITIONS), {"E1":["blur"]})
 
+    def test_stop_only_after_trial(self):
+        stop=dict(stop="没有独立同类参照")
+        self.assertEqual(v9.parse_reopen(stop,{}),stop)
+        with self.assertRaises(ValueError):
+            v9.parse_critic(stop,{})
+        with self.assertRaises(ValueError):
+            v9.parse_reopen(dict(stop="没有独立同类参照",label="real"),{})
+
     def test_weight_changes_only_referenced_measurement(self):
         facts = {key:dict(scope="whole",numeric=dict(kind=kind,score=score))
                  for key,kind,score in [("a","repeat",-.2),("b","edge",.3)]}
@@ -76,6 +84,11 @@ class Mock:
         elif prompt.startswith(v9.CRITIC):
             q=data(v9.CRITIC)
             key=next((k for k,v in q["menu"].items() if "jpeg" in v),next(iter(q["menu"])))
+            obj=dict(id=key,operation=q["menu"][key][0],**CONDITIONS)
+        elif prompt.startswith(v9.REOPEN):
+            q=data(v9.REOPEN)
+            assert q["first_trial"]["task"]["id"] not in q["menu"]
+            key=next(iter(q["menu"]))
             obj=dict(id=key,operation=q["menu"][key][0],**CONDITIONS)
         elif prompt.startswith(v9.VERIFY):
             obj=dict(id=data(v9.VERIFY)["task"]["id"],status="inconclusive",
