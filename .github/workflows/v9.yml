@@ -1,0 +1,36 @@
+name: V9 paired evidence tests
+on:
+  push:
+    branches: [v9.0, v9.1, v9.2, v9.3]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      V7_INPUTS: ${{ github.workspace }}/results/dual245_v1/inputs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CPU dependencies
+        run: python -m pip install -r requirements-connections.txt -r requirements-notation.txt -r requirements-panels.txt
+      - name: Exercise decision rules and invalid replies
+        run: python -m unittest -v test_evidence_judge test_main_agent.Rules test_repair test_v8.Rules test_v9.Rules
+      - name: Verify the single public smoke image
+        run: |
+          python - <<'PY'
+          import json
+          import run3090 as r
+          sample = next(x for x in json.loads((r.HERE/'v7/inputs.json').read_text()) if x['file']=='scifig125/022.png')
+          row = next(x for x in r.readcsv(r.HERE/'experiments/rtx3090/scifig125.csv') if x['sha256']==sample['sha256'])
+          (r.DATA/'scifig125').mkdir(parents=True, exist_ok=True)
+          r.fetch_image('scifig125', dict(row, image='022.png'))
+          PY
+      - name: Scripted V8 and V9 investigation, adjudication, resume and export
+        run: python -m unittest -v test_v8.Pipeline test_v9.Pipeline
+

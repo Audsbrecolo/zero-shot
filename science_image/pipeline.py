@@ -130,7 +130,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
         notation_tools=False, notation_ocr="tesseract", pp_formula=False,
         panels_tools=False, panels_ocr="tesseract", trace_tools=False, aeroblade=None,
         purify=False, feedback_rounds=2, decision_options=None, checkpoint=None, policy="legacy",
-        main_agent=False, main_catalog=None, v8_arm=None):
+        main_agent=False, main_catalog=None, v8_arm=None, v9_arm=None):
     start = time.monotonic()
     attempts = checkpoint.attempts if checkpoint else {}
     candidates = []
@@ -154,6 +154,12 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
     evidence_mode = decision_options is not None and decision_options.render_judge == "evidence"
     if evidence_mode and (not four or decision_options.scope != "binary"):
         raise ValueError("证据裁决仅支持 render_four 二分类。")
+    if v9_arm is not None:
+        from .decision import v9
+        if (v9_arm not in v9.ARMS or v8_arm is not None or not four or not binary or not resolver
+                or evidence_mode or main_agent or mode != "agents"):
+            raise ValueError("不匹配的 V9 配置")
+        purify = False  # V9 replaces the blanket V8 purifier with targeted trials.
     if v8_arm is not None:
         from .decision import v8
         if (v8_arm not in v8.ARMS or not four or not binary or not resolver or evidence_mode
@@ -362,7 +368,7 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
                 checkpoint.commit("pixel_probes", **saved)
         probe, edges_pre, notes_pre = saved["probes"], saved["text_edges"], saved["notation"]
         views.info.update(probes=probe, text_edge_measurement=edges_pre)
-    if v8_arm == "8.0":
+    if v8_arm == "8.0" or v9_arm is not None:
         for role in roles:
             seeds = list(probes.leads(probe, role, all_matches=True))
             if role == "notation":
@@ -371,6 +377,17 @@ def run(views, model, progress=lambda message: None, mode="agents", binary=False
             for e in seeds:
                 candidates.append({"id": f"E{len(candidates)+1}", "role": role, **e})
             inspections[role] = {"status": "tools_only"}
+        if v9_arm is not None:
+            verdict, decision_log = v9.run(views, candidates, v9_arm, ask, checkpoint)
+            if verdict["label"] not in ("real","ai_generated") or not verdict["evidence_ids"]:
+                raise InvalidReply("V9 缺少证据，禁止直接二选一")
+            inspections.clear()
+            for item in decision_log["investigation"]["reports"]:
+                inspections[item["role"]] = item["review"]
+            result = report(verdict, [])
+            result["agent_names"] = v9.ROLES if v9_arm != "9.0" else {}
+            result["skill_version"] = decision_log["policy"]
+            return result
         verdict, decision_log = v8.fuse(views.image, candidates)
         return report(verdict, [])
     if policy in ("adaptive", "tool_first"):
