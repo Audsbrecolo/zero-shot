@@ -1,0 +1,28 @@
+﻿group,name,generated,distinct_generated,paired,real_names,distinct_real,generators
+pack,01-Charts-Paired,233,222,233,62,62,17
+pack,02-Results-Paired,226,216,226,43,43,17
+pack,03-Illustration-Paired,212,209,212,60,60,17
+pack,04-Overview-Paired,96,91,96,18,18,17
+pack,05-Results-Unpaired,186,186,0,0,0,13
+pack,06-Diagrams-Unpaired,295,295,0,0,0,13
+figure_type,Experimental Figure,645,624,459,105,105,17
+figure_type,Illustration,465,462,212,60,60,17
+figure_type,Overview,138,133,96,18,18,17
+generator,CogView-4,77,77,41,41,41,1
+generator,DALL·E 3,111,111,69,69,69,1
+generator,Doubao-Seedream-3.0-t2i,64,64,38,38,38,1
+generator,FLUX.1-dev,119,119,76,76,76,1
+generator,FLUX.2-pro,34,34,34,34,34,1
+generator,Imagen 4,45,45,14,14,14,1
+generator,Janus-Pro-7B,89,89,30,10,10,1
+generator,Jimeng 3.0,42,42,25,25,25,1
+generator,Midjourney-v6,118,118,80,23,23,1
+generator,Midjourney-v7,131,131,89,25,25,1
+generator,Nano Banana Pro,35,35,35,35,35,1
+generator,Qwen-Plus,23,23,23,23,23,1
+generator,SenseNova v6 MiaoHua,110,110,68,68,68,1
+generator,Stable Diffusion 3.5 Large Turbo,102,102,61,61,61,1
+generator,Wan2.1-T2I-Turbo,77,77,35,35,35,1
+generator,Wan2.5-T2I-Preview,23,23,23,23,23,1
+generator,kling-v2,48,48,26,26,26,1
+total,All,1248,1219,767,159,159,17
