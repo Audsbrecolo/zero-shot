@@ -1,50 +1,52 @@
-# V9.3 动态调查与反事实验证
+# V10.0 · AEGIS TCF 科学图像复核（RTX 5090）
 
-本分支默认运行 v9.3。设置 `export V9_MODE=all` 可比较四组。
+本分支在 V9.3 的代码基础上提供 V10 的独立入口。使用已有 V9.2 单图测量，先运行 CPU 工具，再由 Qwen3-VL-8B-Instruct 复核选中的图。原 V9 文档见 [README-v9.md](README-v9.md)。
 
-从 [V8.3](https://github.com/Audsbrecolo/zero-shot/tree/1033f1378f660907ef3bba6c30c813ec6c53c693) 构建。复用图像预处理、OCR、渲染测量、主动复测工具、本地 Qwen3-VL-8B-Instruct 和断点机制。V9 以按需干预代替 V8.3 的全量自净化。每个分支包含同一套对照代码，默认选择当前版本。服务器对比包默认 all。
+## 新服务器快速启动
 
-|版本|专家|主调查员|反事实试验|
-|---|---|---|---|
-|9.0|只调用工具，无 Qwen|无|无|
-|9.1|渲染一致性、科学逻辑、后处理、局部异常各一次|固定顺序|无|
-|9.2|主调查员选择专家和证据区域|看图及读数后调度，检查缺口|无|
-|9.3|共享 9.2 的专家记录|同 9.2|独立提出反例，最多两次干预，核对读数|
+使用 Linux x86_64、Python 3.10–3.12（含 venv）、能够访问 GPU 的 NVIDIA 驱动和足够的可用磁盘。建议在数据盘预留 50 GB 以上，另留足够的 pip、临时文件空间。先执行 nvidia-smi 确认能看到目标 GPU。
 
-## Ubuntu 3090
-
-把压缩包放进原来的 yyc3090 目录。在该目录运行以下两条命令。
+将自己的 **TCF-V9-compare-736.zip** 或 **V10-TCF-3090.zip** 任选一个放到准备克隆的目录，不解压。仓库不含个人实验结果。脚本只在本机读取基线，两个包任选一个即可。
 
 ```bash
-python3 -m zipfile -e V9-3090.zip .
-cd v9-compare
+git clone --depth 1 --single-branch -b v10.0 https://github.com/Audsbrecolo/zero-shot.git zero-shot-v10
+cd zero-shot-v10
+bash run5090.sh start 0
 ```
 
-若通过 Git 下载则直接进入仓库。位于其他目录时，先 export YYC_HOME=/绝对路径/yyc3090 。复用旧 .env3090、Tesseract 英文数据、模型和两套原图。需要时设置 RENDER_MODEL 和 V7_INPUTS。运行包不包含模型权重和原图。
+start 依次导入、创建 .env5090 环境、安装依赖、检测 GPU、校验图片、准备权重、前台试跑最多两张待复核图片，成功后提交后台任务。显卡编号 0 可修改。看到“后台已提交”前请保持终端连接，或在 tmux 内运行。模型加载或下载失败时可重新运行，保存的单图结果会复用。首次批量运行可能需要较长时间，启动脚本不会关掉其他进程。试跑若全部格式失败，先检查日志及模型，试跑记录不会自动删除。
 
 ```bash
-# 在任一 Git 分支一起跑四组时，先执行 export V9_MODE=all
-bash run_v9.sh smoke 0
-bash run_v9.sh go 0
-bash run_v9.sh status
-bash run_v9.sh summary
-bash run_v9.sh pack
+bash run5090.sh status
+tail -n 20 v10-tcf/results_736/run.log
+bash run5090.sh pack
 ```
 
-0 是可用卡号的示例，已有调度器分配单卡时可省略。确保旧任务已释放显存。smoke 跑 scifig125/022.png，go 自动跳过成功的试跑结果，后台按图片依次处理四组。看到 PID 后即可关闭终端。一次只启动一个队列。重新登录时请进入相同目录，并沿用相同 V9_MODE（all、9.0、9.1、9.2 或 9.3）。只测环境用 check，使用模拟模型回复测试流程用 test。
+正常结束自动打包。输出在 v10-tcf/results_736/ 中，文件名带已处理数和已复核数。运行时可随时打包。reviewed 为处理过的复核条数，含读不清与格式失败。中断后运行 bash run5090.sh go 0 续跑。
 
-## 证据流
+## 已有环境和缓存
 
-- 先做图内工具测量，再把可用区域、工具读数和概览交给调查员。全图保留 V8.3 的重复图元、边缘、柱数对照。另在四个局部中心按原分辨率采样 128、256、512 像素窗口，超出边界时截短并去掉相同框。每个窗口测量最近邻差异、边缘波动、八像素周期及拉普拉斯响应。这是稀疏区域检查，不能保证覆盖全部局部编辑。
-- 专家按角色改变分割阈值、检查柱组和连线、对照跨区周期与清晰度或比较同尺度不相交区域。主调查员首轮选 1 至 3 人，写出待排除解释、预期和反例。读完记录可补查一位未用专家或停止。固定组使用同一组工具与专家提示词。
-- 9.3 在方向性读数存在时，反驳员选择证据及干预，程序实际执行 JPEG 85 重压、80% 重采样、高斯模糊或柱组重新分割。局部检查尽可能带上同尺度参照。核验员看干预前后读数和图像。若仍有分歧或结果不稳，主调查员读取干预报告，再决定停止或检查第二条不同证据。干预仅说明测量敏感性，不能还原图片处理历史。
-- 裁决员只核查适用性，无权填写最终标签、概率或自定权重。支持、模糊、受干扰对应上限 1、0.7、0.25，复测不稳、中性或无法测量可进一步限制权重。独立专家观察不单独投票。每类证据先按区域合并不同尺度，再合并全图和局部，最后对有读数的类别等权平均。正值偏生成，负值偏常规。分数缺失或为零时沿用 V8 弱对照，单列低置信度。完全退化或回复格式重试耗尽的任务记待重试，禁止填充假标签。模型或文件错误会中断，可查看 run.log 排查后重新 go。
-- 权重为预设启发式数值，未进行训练，分数不代表概率。非学习方法也可能有分布偏差。旧样本用于开发，正式评价请按论文分组并另留独立测试样本。
+- 压缩包在别处时先执行 `bash run5090.sh import /绝对路径/TCF-V9-compare-736.zip`。也接受旧的 V10 ZIP 或从旧版提取的 replay736.json。脚本只读取指定数据成员，不运行其中的代码。导入值保存在本地 v10-tcf/private/。不要将个人基线、日志、模型或缓存提交到公共仓库。
+- 复用已有 Python 时设置 `export V10_PYTHON=/绝对路径/bin/python`，setup 会跳过安装。默认使用独立环境，安装 PyTorch 2.8.0 和 torchvision 0.23.0 的 cu128 版本。check 会导入依赖、检查计算架构并实际执行 BF16 CUDA 矩阵乘。不要把旧 .env3090 整体搬到 5090。
+- 已有模型时设置 `export RENDER_MODEL=/完整路径/Qwen3-VL-8B-Instruct`。否则复用本地已有的同名目录或下载到仓库根目录。模型卡见 [Qwen3-VL-8B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct)。网络需能访问 PyPI、PyTorch 和 Hugging Face，HF_ENDPOINT 可指定自己的可信镜像。
+- 设置 `export TCF_DATA=/原图片或六个AEGIS压缩包所在目录`，可复用原始数据或 V9 哈希缓存。直接使用旧缓存且不希望再复制时设置 `export V10_IMAGES=/绝对路径/v9-tcf/input_by_sha`。data 会校验内容，补齐缺件时仅接受哈希一致的图片。完全离线时按下节分步执行，先确保环境与模型已安装，并给 data 加 --offline。
+- 未通过验证的图片不能进入推理。图片来源为 [AEGIS](https://huggingface.co/datasets/BUPT-Reasoning-Lab/AEGIS)（BUPT-Reasoning-Lab，按数据项目说明为 CC BY 4.0）。本分支使用[已有公开筛选清单](https://github.com/Audsbrecolo/zero-shot/tree/612ba66ce2bf37bceaece65d16c17db1474ccb14/AEGIS_TCF)。模型与原图不在仓库中。
 
-## 结果和对比
+## 分步命令
 
-输出统一放在 results/v9/模式/，与 V8 分开。模型不读取真值 CSV，评估时才按图像哈希匹配。队列交替处理两套数据。运行中也能 pack，完成后自动生成 V9-模式-配对数-paired.zip 和 comparison.html。同样数量重复导出会刷新同名包。报告和断点分开存储，压缩包不含模型、原始图片或断点。
+```bash
+bash run5090.sh import
+bash run5090.sh setup
+bash run5090.sh check 0
+bash run5090.sh data
+bash run5090.sh model
+bash run5090.sh cpu
+bash run5090.sh smoke 0
+bash run5090.sh go 0
+bash run5090.sh status
+bash run5090.sh pack
+```
 
-- 先看 metrics.csv 的 paired，按四组都已完成的同一批图片比较，available 是各组当前可用的全部结果。完整评测应有 245 张，包含 SciFig125 和 AEGIS120。AI 和局部 AI 为正类，局部 AI 召回率另列。
-- summary.json 显示每两组间的纠错和新增错误。对照 9.0 与 9.1 看固定专家加适用性裁决的效果，9.1 与 9.2 看动态调度（同时改变调用量），9.2 与 9.3 看反事实试验。
-- predictions.csv 记录预测、证据编号、角色、干预次数及增量时间。逐图报告的 decision.facts、samples、investigation、counterfactual、assessments、contributions 分别保存证据、局部数据、专家任务、干预、适用性与分数。各组复用缓存，不能用增量时间比较独立推理速度。V9.0 有新局部测量和融合方式，不能沿用 V8.0 的准确率。
+可用 worker 0 代替 go 0 前台运行。全部送审时，给 cpu、smoke、go、status、pack 统一追加 --deep，写入 results_736_deep，计算量更大。单机使用同一张卡时，请先等另一组结束。新服务器默认使用 736 张共同完成样本。若有原服务器 V9 完整目录，可设置 V9_HOME，给 data 和所有运行、查询、导出命令统一添加 --set live（已有的 V9.2 index）或 --set all（需要含 V9.0 基线的 measurements.zip）。切换了基线或模型配置请用 --out 指定单独的输出目录。
+
+更多方法与指标说明见 [V10 说明](v10-tcf/README.md)。GPU 可用性和 Qwen 实际复核效果以目标服务器上的 check、smoke 与完整结果为准。
